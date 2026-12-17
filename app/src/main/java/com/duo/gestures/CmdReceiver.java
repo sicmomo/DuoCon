@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.provider.Settings;
 import android.text.TextUtils;
 
+import java.util.Arrays;
+
 /**
  * Shell-only diagnostic entry point (adb / Shizuku, uid 2000), used during development:
  *   adb shell am broadcast -a com.duo.gestures.CMD --es cmd state
@@ -45,6 +47,8 @@ public class CmdReceiver extends BroadcastReceiver {
                         + " back=" + p.backToggleEnabled()
                         + " shade=" + p.shadeEnabled()
                         + " topPill=" + p.showTopPill()
+                        + " tiles=" + TextUtils.join(",", p.enabledTiles())
+                        + " tileOrder=" + TextUtils.join(",", p.tileOrder())
                         + " dbl=" + p.backDoubleTapEnabled()
                         + " dblMs=" + p.backDoubleTapMs()
                         + " focusDisplay=" + Shell.getFocus().topFocusedDisplay
@@ -99,6 +103,25 @@ public class CmdReceiver extends BroadcastReceiver {
                     boolean ok = Shell.setQuickTile(id, on);
                     LogBus.add("诊断：快捷开关 " + id + " → " + on + " ok=" + ok);
                 });
+                break;
+            }
+            case "tiles": {
+                // tiles --es order wifi,bt,... --es enabled wifi,dark,... --es reset 1
+                Prefs p = new Prefs(app);
+                if ("1".equals(intent.getStringExtra("reset"))) {
+                    p.resetTiles();
+                    LogBus.add("诊断：下拉菜单磁贴已恢复默认");
+                }
+                String order = intent.getStringExtra("order");
+                if (order != null) {
+                    p.setTileOrder(Arrays.asList(order.split(",")));
+                }
+                String enabled = intent.getStringExtra("enabled");
+                if (enabled != null) {
+                    p.setEnabledTiles(Arrays.asList(enabled.split(",")));
+                }
+                LogBus.add("诊断：下拉菜单磁贴 enabled=" + p.enabledTiles()
+                        + " order=" + p.tileOrder());
                 break;
             }
             case "reqperm":

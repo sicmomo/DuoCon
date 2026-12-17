@@ -579,12 +579,50 @@
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
 
+                <!-- quick tiles of the pull-down panel -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/RowLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="下拉菜单磁贴" />
+
+                        <TextView
+                            android:id="@+id/tvShadeTiles"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="已启用 8 项 · 每行 4 个"
+                            android:textColor="@color/ink2"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnShadeTiles"
+                        style="@style/PickerButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="自定义" />
+                </LinearLayout>
+
                 <TextView
                     style="@style/Hint"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="从下屏顶部向下滑，打开与上屏下拉功能一致的快捷面板：Wi-Fi、蓝牙、勿扰模式、飞行模式、自动旋转、亮度调节和通知列表；点击通知可在下屏打开对应应用。上屏下拉仍由系统原生处理。" />
+                    android:layout_marginTop="4dp"
+                    android:text="从下屏顶部向下滑，打开与上屏下拉功能一致的快捷面板：磁贴开关（每行 4 项，可自定义显示内容与顺序）、亮度调节和通知列表；点击通知可在下屏打开对应应用。上屏下拉仍由系统原生处理。" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/swRecentsMove"

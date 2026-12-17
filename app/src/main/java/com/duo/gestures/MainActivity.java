@@ -7,10 +7,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.TypedValue;
 import android.view.Display;
+import android.view.Gravity;
 import android.view.Surface;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -21,6 +24,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.materialswitch.MaterialSwitch;
 
+import java.util.Collections;
 import java.util.List;
 
 public class MainActivity extends AppCompatActivity {
@@ -30,8 +34,8 @@ public class MainActivity extends AppCompatActivity {
 
     private View dotA11y, dotShizuku;
     private TextView tvA11yStatus, tvShizukuStatus, tvPadStatus, tvUpperRes, tvLowerRes;
-    private TextView tvHeightValue, tvHoldValue, tvBackValue, tvDoubleValue, tvPickedApp, tvLog;
-    private MaterialButton btnA11y, btnShizuku, btnSwipeAction, btnHoldAction, btnPickApp, btnClearLog;
+    private TextView tvHeightValue, tvHoldValue, tvBackValue, tvDoubleValue, tvPickedApp, tvLog, tvShadeTiles;
+    private MaterialButton btnA11y, btnShizuku, btnSwipeAction, btnHoldAction, btnPickApp, btnClearLog, btnShadeTiles;
     private MaterialSwitch swMaster, swLower, swPill, swBack, swRecentsMove, swShade, swTopPill, swDoubleTap;
     private SeekBar sbHeight, sbHoldDelay, sbBackMs, sbDoubleTapMs;
     private ScrollView scrollLog;
@@ -91,6 +95,7 @@ public class MainActivity extends AppCompatActivity {
         tvBackValue = findViewById(R.id.tvBackValue);
         tvDoubleValue = findViewById(R.id.tvDoubleValue);
         tvPickedApp = findViewById(R.id.tvPickedApp);
+        tvShadeTiles = findViewById(R.id.tvShadeTiles);
         tvLog = findViewById(R.id.tvLog);
         btnA11y = findViewById(R.id.btnA11y);
         btnShizuku = findViewById(R.id.btnShizuku);
@@ -98,6 +103,7 @@ public class MainActivity extends AppCompatActivity {
         btnHoldAction = findViewById(R.id.btnHoldAction);
         btnPickApp = findViewById(R.id.btnPickApp);
         btnClearLog = findViewById(R.id.btnClearLog);
+        btnShadeTiles = findViewById(R.id.btnShadeTiles);
         swMaster = findViewById(R.id.swMaster);
         swLower = findViewById(R.id.swLower);
         swPill = findViewById(R.id.swPill);
@@ -143,6 +149,7 @@ public class MainActivity extends AppCompatActivity {
         btnSwipeAction.setOnClickListener(v -> pickAction(true));
         btnHoldAction.setOnClickListener(v -> pickAction(false));
         btnPickApp.setOnClickListener(v -> pickTargetApp());
+        btnShadeTiles.setOnClickListener(v -> showTileCustomizeDialog());
         btnClearLog.setOnClickListener(v -> LogBus.clear());
         btnA11y.setOnClickListener(v -> onA11yButton());
         btnShizuku.setOnClickListener(v -> onShizukuButton());
@@ -229,6 +236,14 @@ public class MainActivity extends AppCompatActivity {
 
         boolean launchUsed = Prefs.ACT_LAUNCH.equals(prefs.swipeAction()) || Prefs.ACT_LAUNCH.equals(prefs.holdAction());
         btnPickApp.setAlpha(launchUsed ? 1f : 0.55f);
+
+        int tileCount = prefs.enabledTiles().size();
+        int tileTotal = Shell.ALL_TILE_IDS.length;
+        if (tileCount == 0) {
+            tvShadeTiles.setText("已全部隐藏 · 面板只保留亮度与通知");
+        } else {
+            tvShadeTiles.setText("已启用 " + tileCount + "/" + tileTotal + " 项 · 每行 4 个");
+        }
     }
 
     private void onConfigChanged() {
@@ -481,5 +496,132 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
         });
+    }
+
+    // ------------------------------------------------------------------ pull-down panel tiles
+
+    private void showTileCustomizeDialog() {
+        final LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        int padH = Util.dp(this, 20);
+        wrap.setPadding(padH, Util.dp(this, 4), padH, 0);
+
+        TextView hint = new TextView(this);
+        hint.setText("打开要在面板中显示的磁贴，用 ↑ ↓ 调整顺序；面板每行显示 4 项。");
+        hint.setTextSize(12);
+        hint.setTextColor(getColor(R.color.ink2));
+        hint.setLineSpacing(0f, 1.15f);
+        wrap.addView(hint, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        final ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(true);
+        sv.setScrollbarFadingEnabled(false);
+        final LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(0, 0, Util.dp(this, 4), Util.dp(this, 4));
+        sv.addView(list);
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Util.dp(this, 250));
+        svLp.topMargin = Util.dp(this, 6);
+        wrap.addView(sv, svLp);
+
+        final Runnable[] rebuild = new Runnable[1];
+        rebuild[0] = new Runnable() {
+            @Override public void run() {
+                list.removeAllViews();
+                List<String> order = prefs.tileOrder();
+                for (int i = 0; i < order.size(); i++) {
+                    final String id = order.get(i);
+                    final int idx = i;
+                    LinearLayout row = new LinearLayout(MainActivity.this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setMinimumHeight(Util.dp(MainActivity.this, 44));
+
+                    TextView name = new TextView(MainActivity.this);
+                    name.setText(Shell.tileLabel(id));
+                    name.setTextSize(14.5f);
+                    name.setTextColor(getColor(R.color.ink));
+                    row.addView(name, new LinearLayout.LayoutParams(
+                            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                    TextView up = tileArrow("↑", idx > 0);
+                    up.setOnClickListener(v -> {
+                        moveTile(id, -1);
+                        rebuild[0].run();
+                    });
+                    row.addView(up);
+
+                    TextView down = tileArrow("↓", idx < order.size() - 1);
+                    down.setOnClickListener(v -> {
+                        moveTile(id, 1);
+                        rebuild[0].run();
+                    });
+                    row.addView(down);
+
+                    MaterialSwitch sw = new MaterialSwitch(MainActivity.this);
+                    sw.setChecked(prefs.isTileEnabled(id));
+                    sw.setOnCheckedChangeListener((b, checked) -> {
+                        prefs.setTileEnabled(id, checked);
+                        refreshLabels();
+                        LogBus.add("下拉菜单磁贴：" + Shell.tileLabel(id) + (checked ? " 已显示" : " 已隐藏"));
+                    });
+                    LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    swLp.setMarginStart(Util.dp(MainActivity.this, 4));
+                    row.addView(sw, swLp);
+
+                    list.addView(row);
+                }
+            }
+        };
+        rebuild[0].run();
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("自定义下拉菜单磁贴")
+                .setView(wrap)
+                .setPositiveButton("完成", null)
+                .setNeutralButton("恢复默认", null)
+                .create();
+        dlg.show();
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            prefs.resetTiles();
+            refreshLabels();
+            LogBus.add("下拉菜单磁贴：已恢复默认");
+            rebuild[0].run();
+        });
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setLayout(
+                    (int) (getResources().getDisplayMetrics().widthPixels * 0.86f),
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
+    private void moveTile(String id, int dir) {
+        List<String> order = prefs.tileOrder();
+        int i = order.indexOf(id);
+        int j = i + dir;
+        if (i < 0 || j < 0 || j >= order.size()) return;
+        Collections.swap(order, i, j);
+        prefs.setTileOrder(order);
+        LogBus.add("下拉菜单磁贴：" + Shell.tileLabel(id) + (dir < 0 ? " 上移" : " 下移"));
+    }
+
+    private TextView tileArrow(String glyph, boolean enabled) {
+        TextView tv = new TextView(this);
+        tv.setText(glyph);
+        tv.setTextSize(17);
+        tv.setGravity(Gravity.CENTER);
+        tv.setTextColor(getColor(enabled ? R.color.chipText : R.color.grayDot));
+        tv.setAlpha(enabled ? 1f : 0.4f);
+        tv.setEnabled(enabled);
+        int s = Util.dp(this, 34);
+        tv.setLayoutParams(new LinearLayout.LayoutParams(s, s));
+        TypedValue out = new TypedValue();
+        if (getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, out, true)) {
+            tv.setBackgroundResource(out.resourceId);
+        }
+        return tv;
     }
 }

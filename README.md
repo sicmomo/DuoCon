@@ -10,9 +10,10 @@
 - **底部手势条**：上滑松手 → 回桌面；上滑并停顿 → 打开最近任务。手势区高度、停顿判定时长可调，也可关闭底部提示条（小白条）。
 - **顶部下拉面板**：从下屏顶部向下滑，打开与上屏下拉功能一致的快捷面板：
   - 时钟与日期
-  - 磁贴开关：Wi-Fi、蓝牙、勿扰模式、飞行模式、自动旋转
+  - 磁贴开关（**每行 4 项**，可自定义显示内容与顺序）：Wi-Fi、蓝牙、勿扰模式、飞行模式、自动旋转、深色模式、定位、充电常亮
   - 亮度滑块
   - 通知列表：点按通知在下屏打开对应应用，支持单条清除、全部清除
+  - 在应用主界面「下拉菜单磁贴 → 自定义」里可以开关每个磁贴，并用 ↑ ↓ 调整顺序（也可一键恢复默认）
 - **上屏不受影响**：上下屏手势互不干扰，上屏仍由系统原生处理。
 
 ### 最近任务面板
@@ -53,6 +54,7 @@
 | 显示底部提示条（小白条） | 开 | 关闭后手势区仍然可用，只是不可见 |
 | 启用下屏下拉菜单 | 开 | 下屏顶部下拉面板 |
 | 显示顶部下拉提示条 | 开 | 顶部 24 dp 的下拉热区提示 |
+| 下拉菜单磁贴 | 全部 8 项启用 | 自定义面板显示的磁贴及顺序（↑ ↓ 排序、可恢复默认），面板每行显示 4 项 |
 | 最近任务显示「移到上屏/下屏」按钮 | 开 | 关闭后仅保留点按切前台 |
 | 启动指定应用 | 未选择 | 上滑/上滑停顿可改为启动指定应用 |
 | 长按返回键切换应用所在屏幕 | 开 | 长按达标即切屏，无需松手 |
@@ -93,6 +95,9 @@ adb shell am broadcast -f 0x01000000 -a com.duo.gestures.CMD --es cmd backtap
 adb shell am broadcast -f 0x01000000 -a com.duo.gestures.CMD --es cmd dbltap
 # 打开下屏下拉面板
 adb shell am broadcast -f 0x01000000 -a com.duo.gestures.CMD --es cmd shade
+# 诊断：设置下拉菜单磁贴顺序 / 启用项 / 恢复默认
+adb shell am broadcast -f 0x01000000 -a com.duo.gestures.CMD --es cmd tiles --es order wifi,bt,dark --es enabled wifi,dark
+adb shell am broadcast -f 0x01000000 -a com.duo.gestures.CMD --es cmd tiles --es reset 1
 ```
 
 运行日志保存在 `/sdcard/Android/data/com.duo.gestures/files/duo.log`，也可在主界面「运行日志」卡片查看与清空。
@@ -101,6 +106,7 @@ adb shell am broadcast -f 0x01000000 -a com.duo.gestures.CMD --es cmd shade
 - 目前仅针对 Retroid Pocket Duo Lite Plus 的双屏布局（display 0 = 上屏，display 2 = 下屏）做了适配与实测，其他双屏设备的屏幕 ID 与分辨率可能需要调整。
 - 单次返回会等待一个双击判定间隔（默认 300 ms）才发出，这是为了区分单按与双击。
 - 长按返回键切屏使用系统 `am display move-stack`，适用于整屏显示的普通任务。
+- 磁贴里的「深色模式」「定位」「充电常亮」分别依赖系统 `cmd uimode night`、`cmd location set-location-enabled`、`settings put global stay_on_while_plugged_in`；个别机型若不支持，切换失败后会自动回弹为真实状态，不影响其他磁贴。
 - 发布包为 debug 签名，适合个人使用与测试。
 
 ## License

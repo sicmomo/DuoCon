@@ -49,6 +49,9 @@ public class ShadePanel extends FrameLayout {
     public static final String TILE_DND = "dnd";
     public static final String TILE_AIR = "airplane";
     public static final String TILE_ROTATE = "rotate";
+    public static final String TILE_DARK = "dark";
+    public static final String TILE_LOCATION = "location";
+    public static final String TILE_STAYAWAKE = "stayawake";
 
     private static class Tile {
         GradientDrawable bg;
@@ -177,28 +180,32 @@ public class ShadePanel extends FrameLayout {
         sv.addView(content, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
-        // quick tiles: 3 + 2
-        LinearLayout row1 = new LinearLayout(wc);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.addView(buildTile(TILE_WIFI, "Wi-Fi"), tileLp(0));
-        row1.addView(buildTile(TILE_BT, "蓝牙"), tileLp(1));
-        row1.addView(buildTile(TILE_DND, "勿扰模式"), tileLp(2));
-        content.addView(row1);
-
-        LinearLayout row2 = new LinearLayout(wc);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        r2lp.topMargin = Util.dp(wc, 8);
-        row2.setLayoutParams(r2lp);
-        row2.addView(buildTile(TILE_AIR, "飞行模式"), tileLp(0));
-        row2.addView(buildTile(TILE_ROTATE, "自动旋转"), tileLp(1));
-        View spacer = new View(wc);
-        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(0, 1, 1f);
-        spLp.setMarginStart(Util.dp(wc, 4));
-        spLp.setMarginEnd(Util.dp(wc, 4));
-        row2.addView(spacer, spLp);
-        content.addView(row2);
+        // quick tiles: customisable order / visibility (Prefs), 4 tiles per row
+        List<String> tileIds = new Prefs(app).enabledTiles();
+        if (!tileIds.isEmpty()) {
+            LinearLayout grid = new LinearLayout(wc);
+            grid.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout row = null;
+            for (int i = 0; i < tileIds.size(); i++) {
+                String id = tileIds.get(i);
+                if (i % 4 == 0) {
+                    row = new LinearLayout(wc);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    if (i > 0) rlp.topMargin = Util.dp(wc, 8);
+                    grid.addView(row, rlp);
+                }
+                row.addView(buildTile(id, Shell.tileLabel(id)), tileLp());
+            }
+            // pad the last row with empty cells so every tile keeps the same width
+            int rem = tileIds.size() % 4;
+            if (rem != 0) {
+                for (int i = rem; i < 4; i++) row.addView(new View(wc), tileLp());
+            }
+            content.addView(grid, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
 
         // brightness
         LinearLayout brightRow = new LinearLayout(wc);
@@ -329,7 +336,7 @@ public class ShadePanel extends FrameLayout {
         scrim.animate().alpha(1f).setDuration(160).start();
     }
 
-    private LinearLayout.LayoutParams tileLp(int index) {
+    private LinearLayout.LayoutParams tileLp() {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         lp.setMarginStart(Util.dp(wc, 4));
         lp.setMarginEnd(Util.dp(wc, 4));
@@ -397,6 +404,9 @@ public class ShadePanel extends FrameLayout {
         applyTile(TILE_DND, s.dnd);
         applyTile(TILE_AIR, s.airplane);
         applyTile(TILE_ROTATE, s.autoRotate);
+        applyTile(TILE_DARK, s.darkMode);
+        applyTile(TILE_LOCATION, s.location);
+        applyTile(TILE_STAYAWAKE, s.stayAwake);
         brightnessValue = s.brightness;
         if (!sbTouching) {
             int p = Math.round(s.brightness * 100f / 255f);

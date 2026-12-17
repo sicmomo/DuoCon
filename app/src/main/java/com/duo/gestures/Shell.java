@@ -231,12 +231,26 @@ public final class Shell {
         return r.code == 0;
     }
 
+    /** All quick tiles that can be placed on the lower pull-down panel, in default order. */
+    public static final String[] ALL_TILE_IDS = {
+            "wifi", "bt", "dnd", "airplane", "rotate", "dark", "location", "stayawake"
+    };
+
+    public static boolean isKnownTile(String id) {
+        if (id == null) return false;
+        for (String t : ALL_TILE_IDS) if (t.equals(id)) return true;
+        return false;
+    }
+
     public static class QuickState {
         public boolean wifi;
         public boolean bluetooth;
         public boolean dnd;
         public boolean airplane;
         public boolean autoRotate;
+        public boolean darkMode;
+        public boolean location;
+        public boolean stayAwake;
         public int brightness = 128;
     }
 
@@ -248,6 +262,9 @@ public final class Shell {
                         + "echo dnd=$(settings get global zen_mode);"
                         + "echo air=$(settings get global airplane_mode_on);"
                         + "echo rot=$(settings get system accelerometer_rotation);"
+                        + "echo dark=$(settings get secure ui_night_mode);"
+                        + "echo loc=$(settings get secure location_mode);"
+                        + "echo stay=$(settings get global stay_on_while_plugged_in);"
                         + "echo bright=$(settings get system screen_brightness)", 6000);
         Map<String, String> m = new HashMap<>();
         for (String raw : r.out.split("\n")) {
@@ -260,13 +277,18 @@ public final class Shell {
         s.dnd = dnd != null && !"null".equals(dnd) && !"0".equals(dnd);
         s.airplane = "1".equals(m.get("air"));
         s.autoRotate = !"0".equals(m.get("rot"));
+        s.darkMode = "2".equals(m.get("dark"));
+        String loc = m.get("loc");
+        s.location = loc != null && !"null".equals(loc) && !"0".equals(loc);
+        String stay = m.get("stay");
+        s.stayAwake = stay != null && !"null".equals(stay) && !"0".equals(stay);
         try {
             s.brightness = Math.max(0, Math.min(255, Integer.parseInt(m.get("bright"))));
         } catch (Throwable ignored) { }
         return s;
     }
 
-    /** Toggles one quick-settings tile; id is one of wifi / bt / dnd / airplane / rotate. */
+    /** Toggles one quick-settings tile; id is one of ALL_TILE_IDS. */
     public static boolean setQuickTile(String id, boolean on) {
         String cmd;
         switch (Util.safe(id)) {
@@ -284,6 +306,15 @@ public final class Shell {
                 break;
             case "rotate":
                 cmd = "settings put system accelerometer_rotation " + (on ? "1" : "0");
+                break;
+            case "dark":
+                cmd = "cmd uimode night " + (on ? "yes" : "no");
+                break;
+            case "location":
+                cmd = "cmd location set-location-enabled " + (on ? "true" : "false");
+                break;
+            case "stayawake":
+                cmd = "settings put global stay_on_while_plugged_in " + (on ? "7" : "0");
                 break;
             default:
                 return false;
@@ -303,6 +334,12 @@ public final class Shell {
                 return "飞行模式";
             case "rotate":
                 return "自动旋转";
+            case "dark":
+                return "深色模式";
+            case "location":
+                return "定位";
+            case "stayawake":
+                return "充电常亮";
             default:
                 return id;
         }

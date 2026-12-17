@@ -2,6 +2,12 @@ package com.duo.gestures;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.text.TextUtils;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 /** Persistent settings + constants. */
 public final class Prefs {
@@ -40,6 +46,8 @@ public final class Prefs {
     private static final String K_TOP_PILL = "show_top_pill";
     private static final String K_BACK_DBL = "back_double_tap_enabled";
     private static final String K_BACK_DBL_MS = "back_double_tap_ms";
+    private static final String K_TILE_ORDER = "shade_tile_order";
+    private static final String K_TILE_ENABLED = "shade_tile_enabled";
 
     public static final int DEFAULT_HEIGHT_DP = 30;
     public static final int DEFAULT_HOLD_DELAY_MS = 420;
@@ -108,6 +116,85 @@ public final class Prefs {
     /** Max gap between the two taps (also the delay before a single BACK is delivered). */
     public int backDoubleTapMs() { return clamp(sp.getInt(K_BACK_DBL_MS, DEFAULT_BACK_DBL_MS), 180, 500); }
     public void setBackDoubleTapMs(int v) { sp.edit().putInt(K_BACK_DBL_MS, clamp(v, 180, 500)).apply(); }
+
+    // -------- lower pull-down panel quick tiles (customisable) --------
+
+    /** All quick tiles in the user's order. Unknown ids are dropped, newly added tiles are appended. */
+    public List<String> tileOrder() {
+        List<String> out = new ArrayList<>();
+        String raw = sp.getString(K_TILE_ORDER, "");
+        if (raw != null) {
+            for (String part : raw.split(",")) {
+                String id = part.trim();
+                if (!id.isEmpty() && Shell.isKnownTile(id) && !out.contains(id)) out.add(id);
+            }
+        }
+        for (String id : Shell.ALL_TILE_IDS) if (!out.contains(id)) out.add(id);
+        return out;
+    }
+
+    public void setTileOrder(List<String> order) {
+        List<String> full = new ArrayList<>();
+        if (order != null) {
+            for (String raw : order) {
+                String id = raw == null ? "" : raw.trim();
+                if (Shell.isKnownTile(id) && !full.contains(id)) full.add(id);
+            }
+        }
+        for (String id : Shell.ALL_TILE_IDS) if (!full.contains(id)) full.add(id);
+        sp.edit().putString(K_TILE_ORDER, TextUtils.join(",", full)).apply();
+    }
+
+    /** Tiles the user has switched on for the panel (default: all). */
+    public Set<String> enabledTileSet() {
+        Set<String> out = new LinkedHashSet<>();
+        String raw = sp.getString(K_TILE_ENABLED, null);
+        if (raw == null) {
+            for (String id : Shell.ALL_TILE_IDS) out.add(id);
+            return out;
+        }
+        for (String part : raw.split(",")) {
+            String id = part.trim();
+            if (Shell.isKnownTile(id)) out.add(id);
+        }
+        return out;
+    }
+
+    /** Enabled tiles in display order (what the panel actually renders, 4 per row). */
+    public List<String> enabledTiles() {
+        Set<String> on = enabledTileSet();
+        List<String> out = new ArrayList<>();
+        for (String id : tileOrder()) if (on.contains(id)) out.add(id);
+        return out;
+    }
+
+    public boolean isTileEnabled(String id) {
+        return enabledTileSet().contains(id);
+    }
+
+    public void setTileEnabled(String id, boolean on) {
+        if (!Shell.isKnownTile(id)) return;
+        Set<String> set = enabledTileSet();
+        if (on) set.add(id); else set.remove(id);
+        setEnabledTiles(new ArrayList<>(set));
+    }
+
+    public void setEnabledTiles(List<String> enabled) {
+        Set<String> want = new LinkedHashSet<>();
+        if (enabled != null) {
+            for (String raw : enabled) {
+                String id = raw == null ? "" : raw.trim();
+                if (Shell.isKnownTile(id)) want.add(id);
+            }
+        }
+        List<String> ordered = new ArrayList<>();
+        for (String id : tileOrder()) if (want.contains(id)) ordered.add(id);
+        sp.edit().putString(K_TILE_ENABLED, TextUtils.join(",", ordered)).apply();
+    }
+
+    public void resetTiles() {
+        sp.edit().remove(K_TILE_ORDER).remove(K_TILE_ENABLED).apply();
+    }
 
     // -------- helpers --------
     public static String normalizeAction(String v) {
