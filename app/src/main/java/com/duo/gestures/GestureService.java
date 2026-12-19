@@ -76,6 +76,7 @@ public class GestureService extends AccessibilityService {
     private ShadePanel cachedShade;
     private String cachedShadeKey = "";
     private boolean shadeDragActive;
+    private boolean shadePrepared;
     private float shadeDragP;
 
 
@@ -375,12 +376,20 @@ public class GestureService extends AccessibilityService {
         if (p.shadeEnabled()) {
             try {
                 TopPullView pull = new TopPullView(wc, p.showTopPill(), new TopPullView.Callback() {
+                    @Override public void onPullStart(float x) {
+                        prepareShade(x);
+                    }
+
                     @Override public void onPullMove(float dy, float x) {
                         onTopPullMove(dy, x);
                     }
 
                     @Override public void onPullRelease(float dy, float x, boolean cancelled) {
                         onTopPullRelease(dy, x, cancelled);
+                    }
+
+                    @Override public void onPullCancel() {
+                        cancelPreparedShade();
                     }
                 });
                 int topLeft = zTl ? edgePx : 0;
@@ -667,14 +676,33 @@ public class GestureService extends AccessibilityService {
 
     // ------------------------------------------------------------------ lower pull-down panel (app shortcuts)
 
-    /** Follow-finger drag: the panel is attached as soon as the finger starts moving. */
+    /** Finger touched the top strip: attach the cached panel at reveal 0 off the drag path. */
+    private void prepareShade(float x) {
+        if (shadePanel != null || shadeDragActive || !shadeEnabledNow()) return;
+        shadeDragP = 0f;
+        if (attachShade(0f, x)) shadePrepared = true;
+    }
+
+    private boolean shadeEnabledNow() {
+        Prefs p = new Prefs(this);
+        return p.masterEnabled() && p.shadeEnabled();
+    }
+
+    /** A plain tap on the top strip without dragging: drop the warmed-up panel immediately. */
+    private void cancelPreparedShade() {
+        if (!shadePrepared) return;
+        shadePrepared = false;
+        shadeDragActive = false;
+        shadeDragP = 0f;
+        if (shadePanel != null) hideShade();
+    }
+
+    /** Follow-finger drag: the panel is already attached from onPullStart, so MOVE only reveals it. */
     private void onTopPullMove(float dy, float x) {
         if (!shadeDragActive) {
+            if (shadePanel != null && !shadePrepared) return;
             shadeDragActive = true;
-            if (shadePanel != null) {
-                shadeDragActive = false;
-                return;
-            }
+            shadePrepared = false;
         }
         // Bottom edge of the whole sheet follows the finger (slightly accelerated so a 3/4
         // screen drag fully opens it), instead of a short flick revealing a rounded bubble.
@@ -692,6 +720,7 @@ public class GestureService extends AccessibilityService {
     private void onTopPullRelease(float dy, float x, boolean cancelled) {
         if (!shadeDragActive) return;
         shadeDragActive = false;
+        shadePrepared = false;
         if (shadePanel == null) return;
         boolean open = !cancelled && shadeDragP >= 0.25f;
         animateShade(open ? 1f : 0f, x, open);
@@ -707,7 +736,7 @@ public class GestureService extends AccessibilityService {
             return;
         }
         ValueAnimator va = ValueAnimator.ofFloat(from, target);
-        va.setDuration(open ? 190 : 150);
+        va.setDuration(open ? 155 : 120);
         va.setInterpolator(new DecelerateInterpolator());
         va.addUpdateListener(a -> {
             if (shadePanel == panel) panel.applyReveal((Float) a.getAnimatedValue(), anchorX);
@@ -981,6 +1010,8 @@ public class GestureService extends AccessibilityService {
         shadeWm = null;
         shadeLp = null;
         shadeDragActive = false;
+        shadePrepared = false;
+        shadeDragP = 0f;
         setPadTouchEnabled(true);
         restoreFocusDisplay();
     }

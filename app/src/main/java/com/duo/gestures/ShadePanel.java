@@ -46,8 +46,10 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Pull-down panel shown on the lower display: a full-screen sheet with the user's app shortcuts
@@ -134,7 +136,7 @@ public class ShadePanel extends FrameLayout {
     private FrameLayout pageStack;
     private StickyTabsView tabs;
     private LinearLayout ctxHost;
-    private float pageProgress = 0f;           // 0 = 全部应用 fully shown, 1 = 游戏伴侣 fully shown
+    private float pageProgress = 0f;           // 0 = 全部应用 fully shown, 1 = 文档助手 fully shown
     private ValueAnimator pageAnimator;
     private VelocityTracker vt;
     private int cardPadXPx;
@@ -143,10 +145,10 @@ public class ShadePanel extends FrameLayout {
     private boolean fullscreen = false;
     private TextView fsHint;
     private static final long FS_HINT_MS = 2800;
-    /** In-console document reader ("游戏伴侣"), a peer tab of the app grid. */
+    /** In-console document reader ("文档助手"), a peer tab of the app grid. */
     private CompanionPanel companion;
 
-    // Two peer tabs in the header row: 0 = 全部应用 (app grid), 1 = 游戏伴侣 (document reader).
+    // Two peer tabs in the header row: 0 = 全部应用 (app grid), 1 = 文档助手 (document reader).
     private static final int PAGE_APPS = 0;
     private static final int PAGE_COMPANION = 1;
     private int page = PAGE_APPS;
@@ -183,6 +185,21 @@ public class ShadePanel extends FrameLayout {
     /** Floating white rounded card inside the grey page (category row + grid). */
     private LinearLayout sheetBody;
 
+    // Caches for the app grid: rendered icons/colors and the sorted catalog are reused instead of
+    // re-querying PackageManager and re-rendering 256px bitmaps on every page switch / re-open.
+    private static final class IconCache {
+        final Bitmap bitmap;
+        final int color;
+        IconCache(Bitmap bitmap, int color) {
+            this.bitmap = bitmap;
+            this.color = color;
+        }
+    }
+    private final Map<String, IconCache> appIcons = new HashMap<>();
+    private List<AppCatalog.Item> cachedCatalog;
+    private String cachedCatalogKey;
+    private boolean slideLayerOn;
+
     // gamepad focus over the grid cells (visible highlight border)
     private final List<View> focusCells = new ArrayList<>();
     private int focusIndex = -1;
@@ -204,6 +221,9 @@ public class ShadePanel extends FrameLayout {
     private LinearLayout card;
     private float revealP = 1f;
     private float revealAnchorX = 0f;
+    private boolean revealShadowOff;
+    private boolean chromeApplied;
+    private boolean chromeAppliedFs;
 
     // swipe-up-to-collapse gesture state (follows the finger)
     private boolean swipeTrack = false;
@@ -391,7 +411,7 @@ public class ShadePanel extends FrameLayout {
         bodyLp.setMarginEnd(Util.dp(wc, CARD_MARGIN_X_DP));
         card.addView(sheetBody, bodyLp);
 
-        // Header row: two peer tabs ("全部应用" | "游戏伴侣") plus the active tab's controls.
+        // Header row: two peer tabs ("全部应用" | "文档助手") plus the active tab's controls.
         menuRow = new LinearLayout(wc);
         menuRow.setOrientation(LinearLayout.HORIZONTAL);
         menuRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -417,7 +437,7 @@ public class ShadePanel extends FrameLayout {
         pageStack.addView(appScroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Page 1: "游戏伴侣", an in-console document reader (same white sheet, so it stays above
+        // Page 1: "文档助手", an in-console document reader (same white sheet, so it stays above
         // any dual-screen game window on the lower display). Right-hand tab next to 全部应用.
         companion = new CompanionPanel(wc, app, new CompanionPanel.Listener() {
             @Override public void onExitCompanion() {
@@ -429,7 +449,10 @@ public class ShadePanel extends FrameLayout {
             }
 
             @Override public void onHeaderChanged() {
-                if (page == PAGE_COMPANION) rebuildMenu();
+                if (page == PAGE_COMPANION) {
+                    if (ctxHost == null) rebuildMenu();
+                    else rebuildHeaderRight();
+                }
             }
 
             @Override public void onRequestFullscreen() {
@@ -753,6 +776,13 @@ public class ShadePanel extends FrameLayout {
         revealAnchorX = anchorX;
         if (scrim != null) scrim.setAlpha(SCRIM_MAX_ALPHA * p);
         if (changed && card != null) {
+            // While the sheet is sliding, drop the floating card's soft shadow: re-blurring it
+            // behind a rounded clip every frame is the expensive part on the lower display.
+            boolean shadowOff = p < 0.999f;
+            if (sheetBody != null && shadowOff != revealShadowOff) {
+                revealShadowOff = shadowOff;
+                sheetBody.setElevation((shadowOff || fullscreen) ? 0f : Util.dp(wc, 3));
+            }
             card.setTranslationY(-Util.dp(wc, 36) * (1f - p));
             card.invalidateOutline();
         }
@@ -793,7 +823,7 @@ public class ShadePanel extends FrameLayout {
         rebuildHeaderRight();
     }
 
-    /** Tap on a header tab: switch page, or on the already-active 游戏伴侣 tab go to its home. */
+    /** Tap on a header tab: switch page, or on the already-active 文档助手 tab go to its home. */
     private void onTabClicked(int idx) {
         if (idx == PAGE_COMPANION) {
             if (page == PAGE_COMPANION) {
@@ -864,7 +894,7 @@ public class ShadePanel extends FrameLayout {
         return bg;
     }
 
-    // ------------------------------------------------------------------ pages: 全部应用 / 游戏伴侣
+    // ------------------------------------------------------------------ pages: 全部应用 / 文档助手
 
     /** Switches between the two peer tabs (animated slide) without discarding either tab's state. */
     private void showPage(int target) {
@@ -888,15 +918,20 @@ public class ShadePanel extends FrameLayout {
         if (target == PAGE_COMPANION && companion != null) {
             companion.onConsoleShown();
         } else if (target == PAGE_APPS) {
+            boolean wasExpanded = expanded;
             expanded = false;
             focusIndex = 0;
-            buildAppsPage();
+            // The app grid is kept alive between tabs; only the expanded view needs a rebuild to
+            // fold back to the compact 3-row layout. Skipping the rebuild avoids re-loading icons
+            // and re-creating the grid right as the slide animation starts (the old hitch).
+            if (wasExpanded || appsPage.getChildCount() == 0) buildAppsPage();
+            else updateFocus();
         }
         rebuildHeaderRightFade();
     }
 
     /**
-     * Positions both pages for horizontal progress p (0 = 全部应用, 1 = 游戏伴侣). Values slightly
+     * Positions both pages for horizontal progress p (0 = 全部应用, 1 = 文档助手). Values slightly
      * outside 0..1 are allowed while finger-dragging past an edge (rubber band).
      */
     private void layoutPages(float p) {
@@ -916,10 +951,21 @@ public class ShadePanel extends FrameLayout {
         if (tabs != null) tabs.setProgress(Math.max(0f, Math.min(1f, p)));
     }
 
+    /** Rasterises the app grid into one hardware layer while the pages slide, so dragging does
+     *  not re-record 15 custom-drawn cards every frame on the lower display's GPU. */
+    private void setSlideLayer(boolean on) {
+        if (slideLayerOn == on) return;
+        slideLayerOn = on;
+        if (appScroll != null) {
+            appScroll.setLayerType(on ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
+        }
+    }
+
     /** Snaps the pages to a resting position (no animation). */
     private void settlePage(float p) {
         cancelPageAnim();
         layoutPages(p);
+        setSlideLayer(false);
     }
 
     private void animatePageTo(final float targetP) {
@@ -929,6 +975,7 @@ public class ShadePanel extends FrameLayout {
             settlePage(targetP);
             return;
         }
+        setSlideLayer(true);
         float dist = Math.min(1f, Math.abs(targetP - Math.max(0f, Math.min(1f, start))));
         ValueAnimator a = ValueAnimator.ofFloat(start, targetP);
         a.setDuration((long) (190 + 110 * dist));
@@ -976,6 +1023,10 @@ public class ShadePanel extends FrameLayout {
 
     /** Switches the sheet between the normal framed layout and edge-to-edge full-screen reading. */
     private void applyFullscreenChrome(boolean fs) {
+        if (chromeApplied && chromeAppliedFs == fs) return;
+        chromeApplied = true;
+        chromeAppliedFs = fs;
+        revealShadowOff = false;
         if (card != null) {
             int px = fs ? 0 : cardPadXPx;
             card.setPadding(px, fs ? 0 : Util.dp(wc, 6), px, 0);
@@ -1253,19 +1304,21 @@ public class ShadePanel extends FrameLayout {
 
     // ------------------------------------------------------------------ launch target (remembered)
 
-    /** Opens a card straight on the remembered display and stores that choice again. */
+    /** Opens an app on the chosen display and remembers that display for this app only. */
     private void launchTo(String comp, int display) {
         if (comp == null) return;
-        new Prefs(app).setShadeLaunchTarget(display);
+        new Prefs(app).setShadeTargetFor(comp, display);
         if (listener != null) listener.onLaunchShortcut(comp, display);
     }
 
     /**
-     * Long-press chooser: the console remembers the display it last opened something on, and this
-     * is the only place that memory can be changed. Drawn in-panel so it works over the overlay.
+     * Long-press chooser to change the screen this app opens on. Only the two large options are
+     * shown, with the currently remembered screen highlighted. Drawn in-panel so it works over
+     * the overlay.
      */
-    private void showTargetChooser(final String comp) {
+    private void showTargetChooser(final String comp, final String label) {
         if (targetChooser != null) { closeTargetChooser(); return; }
+        final int current = new Prefs(app).shadeTargetFor(comp);
         FrameLayout overlay = new FrameLayout(wc);
         overlay.setBackgroundColor(0x66000000);
         overlay.setClickable(true);
@@ -1275,44 +1328,39 @@ public class ShadePanel extends FrameLayout {
         box.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(0xFFFFFFFF);
-        bg.setCornerRadius(Util.dp(wc, 16));
+        bg.setCornerRadius(Util.dp(wc, 18));
         bg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFD3D8DD);
         box.setBackground(bg);
-        int pad = Util.dp(wc, 12);
+        int pad = Util.dp(wc, 14);
         box.setPadding(pad, pad, pad, pad);
         box.setClickable(true);
 
-        TextView title = new TextView(wc);
-        title.setText("打开到");
-        title.setTextSize(13f);
-        title.setTextColor(TEXT_SUB);
-        title.setGravity(Gravity.CENTER);
-        title.setPadding(0, Util.dp(wc, 2), 0, Util.dp(wc, 10));
-        box.addView(title, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        final int current = new Prefs(app).shadeLaunchTarget();
-        String[] names = {"在上屏打开", "在下屏打开"};
+        String[] names = {"打开到上屏", "打开到下屏"};
         final int[] ids = {Prefs.UPPER_DISPLAY, Prefs.LOWER_DISPLAY};
         for (int i = 0; i < 2; i++) {
             final int display = ids[i];
+            boolean selected = display == current;
             TextView row = new TextView(wc);
             row.setText(names[i]);
-            row.setTextSize(16f);
-            row.setTextColor(display == current ? ACCENT_DEEP : TEXT_MAIN);
+            row.setTextSize(18f);
+            row.getPaint().setFakeBoldText(selected);
+            row.setTextColor(selected ? ACCENT_DEEP : TEXT_MAIN);
             row.setGravity(Gravity.CENTER);
+            row.setSingleLine(true);
+            row.setIncludeFontPadding(false);
             GradientDrawable rbg = new GradientDrawable();
-            rbg.setCornerRadius(Util.dp(wc, 13));
-            rbg.setColor(display == current ? ACCENT_SOFT : 0xFFF2F4F6);
-            row.setBackground(rbg);
+            rbg.setCornerRadius(Util.dp(wc, 15));
+            rbg.setColor(selected ? ACCENT_SOFT : 0xFFF2F4F6);
+            rbg.setStroke(Math.max(1, Util.dp(wc, 1)), selected ? 0x662AA79B : 0xFFE2E6EA);
+            row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000), rbg, null));
             row.setClickable(true);
             row.setOnClickListener(v -> {
                 closeTargetChooser();
                 launchTo(comp, display);
             });
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    Util.dp(wc, 320), Util.dp(wc, 56));
-            if (i > 0) rlp.topMargin = Util.dp(wc, 8);
+                    Util.dp(wc, 400), Util.dp(wc, 78));
+            if (i > 0) rlp.topMargin = Util.dp(wc, 12);
             box.addView(row, rlp);
         }
 
@@ -1333,12 +1381,22 @@ public class ShadePanel extends FrameLayout {
 
     // ------------------------------------------------------------------ app page
 
+    /** Cache key for the sorted launcher catalog (sort mode + custom order + usage stats). */
+    private static String catalogKey(Prefs p) {
+        return p.sortMode() + "|" + p.customOrder() + "|" + p.appStatsKey();
+    }
+
     private void buildAppsPage() {
         appsPage.removeAllViews();
         focusCells.clear();
         dragTarget = null;
         final Prefs p = new Prefs(app);
-        List<AppCatalog.Item> items = AppCatalog.load(app, p);
+        String key = catalogKey(p);
+        if (cachedCatalog == null || !key.equals(cachedCatalogKey)) {
+            cachedCatalog = AppCatalog.load(app, p);
+            cachedCatalogKey = key;
+        }
+        List<AppCatalog.Item> items = cachedCatalog;
         PackageManager pm = app.getPackageManager();
         if (items.isEmpty()) {
             focusIndex = -1;
@@ -1416,13 +1474,19 @@ public class ShadePanel extends FrameLayout {
     private View buildAppCell(PackageManager pm, final String comp, String label) {
         AppCardView card = new AppCardView(wc);
         String pkg = comp.contains("/") ? comp.substring(0, comp.indexOf('/')) : comp;
-        Drawable d = loadActivityIcon(pm, comp);
-        Bitmap bmp = IconStyle.renderIcon(d, 256);
-        int color = IconStyle.tileColor(d, bmp, label, pkg);
-        card.setData(bmp, color, label);
+        IconCache ic = appIcons.get(comp);
+        if (ic == null) {
+            Drawable d = loadActivityIcon(pm, comp);
+            Bitmap bmp = IconStyle.renderIcon(d, 256);
+            int color = IconStyle.tileColor(d, bmp, label, pkg);
+            ic = new IconCache(bmp, color);
+            appIcons.put(comp, ic);
+        }
+        card.setData(ic.bitmap, ic.color, label);
         card.setTag(comp);
-        // One tap opens the app on the display the console remembers; long-press asks which one.
-        card.setOnClickListener(v -> launchTo(comp, new Prefs(app).shadeLaunchTarget()));
+        // Single tap opens straight to this app's remembered screen (upper by default) and records
+        // it; long-press re-opens the two-option chooser to change this app's remembered screen.
+        card.setOnClickListener(v -> launchTo(comp, new Prefs(app).shadeTargetFor(comp)));
         final boolean customSort = AppCatalog.SORT_CUSTOM.equals(new Prefs(app).sortMode());
         card.setOnLongClickListener(v -> {
             if (customSort) {
@@ -1431,7 +1495,7 @@ public class ShadePanel extends FrameLayout {
                 v.startDragAndDrop(ClipData.newPlainText("duo_app", comp),
                         new View.DragShadowBuilder(v), comp, 0);
             } else {
-                showTargetChooser(comp);
+                showTargetChooser(comp, label);
             }
             return true;
         });
@@ -1611,14 +1675,29 @@ public class ShadePanel extends FrameLayout {
         // layout again, while the selected tab and (on the companion tab) the open document are
         // kept until a long idle or device sleep ends the session. A full-screen document stays
         // full-screen across collapses as long as the document was not closed.
+        boolean wasExpanded = expanded;
         expanded = false;
         focusIndex = 0;
+        setSlideLayer(false);
+        horizActive = false;
         if (fullscreen && (companion == null || !companion.isReaderOpen())) fullscreen = false;
         applyFullscreenChrome(fullscreen);
         updateClock();
-        if (page == PAGE_COMPANION && companion != null) companion.onConsoleShown();
+        if (page == PAGE_COMPANION && companion != null) {
+            // Refresh the companion screen after the first frame so window attach stays cheap;
+            // existing content is already on screen and the open document / reader is untouched.
+            final CompanionPanel cp = companion;
+            main.post(() -> {
+                if (consoleAttached && companion == cp && page == PAGE_COMPANION) cp.onConsoleShown();
+            });
+        }
         rebuildMenu();
-        buildAppsPage();
+        // Reuse the existing grid when nothing that changes it happened: rebuilding it reloads
+        // every app icon and re-renders bitmaps on the main thread during the pull-down reveal.
+        boolean needGrid = wasExpanded || appsPage.getChildCount() == 0 || cachedCatalog == null
+                || !catalogKey(new Prefs(app)).equals(cachedCatalogKey);
+        if (needGrid) buildAppsPage();
+        else updateFocus();
         settlePage(page == PAGE_COMPANION ? 1f : 0f);
         if (fullscreen) {
             if (fsHint != null) fsHint.setVisibility(View.GONE);
@@ -1630,8 +1709,14 @@ public class ShadePanel extends FrameLayout {
         applyTopBarMode();
         main.removeCallbacks(statusTicker);
         if (statusEnabled) {
-            refreshStatus();
-            refreshNotifications();
+            // Status chips and notification icons are built after the first frame; blocking the
+            // window attach for icon loading was a visible hitch when the console was pulled down.
+            main.post(() -> {
+                if (consoleAttached && statusEnabled) {
+                    refreshStatus();
+                    refreshNotifications();
+                }
+            });
             main.postDelayed(statusTicker, 5000);
         } else if (sysChips != null) {
             sysChips.removeAllViews();
@@ -1651,6 +1736,9 @@ public class ShadePanel extends FrameLayout {
         consoleAttached = false;
         closeSortMenu();
         cancelPageAnim();
+        setSlideLayer(false);
+        horizActive = false;
+        horizTrack = false;
         main.removeCallbacks(hideFsHintRunnable);
         if (vt != null) { vt.recycle(); vt = null; }
         main.removeCallbacks(ticker);
@@ -1700,7 +1788,7 @@ public class ShadePanel extends FrameLayout {
 
     /**
      * Follow-finger gestures: swipe-up collapse from the bottom strip; horizontal page drag
-     * between 全部应用 / 游戏伴侣 (pages follow the finger, then settle with an animation); and,
+     * between 全部应用 / 文档助手 (pages follow the finger, then settle with an animation); and,
      * in full-screen reading, an inward swipe from the left / right edge to leave full-screen.
      */
     @Override
@@ -1731,7 +1819,7 @@ public class ShadePanel extends FrameLayout {
                     if (swipeDownX <= zone) { edgeDir = 1; edgeTrack = true; }
                     else if (swipeDownX >= wpx - zone) { edgeDir = -1; edgeTrack = true; }
                 }
-                // A horizontal drag slides between the 全部应用 / 游戏伴侣 pages (not in full-screen).
+                // A horizontal drag slides between the 全部应用 / 文档助手 pages (not in full-screen).
                 horizTrack = !fullscreen && sortMenu == null && targetChooser == null && !appDragging
                         && pageAnimator == null;
                 return false;
@@ -1757,6 +1845,7 @@ public class ShadePanel extends FrameLayout {
                         horizActive = true;
                         swipeTrack = false;
                         cancelPageAnim();
+                        setSlideLayer(true);
                         dragBaseP = pageProgress;
                         return true;
                     }

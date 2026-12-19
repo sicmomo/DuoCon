@@ -30,6 +30,18 @@ import java.util.List;
  */
 public class RecentsPanel extends FrameLayout {
 
+    // Palette matched to the pull-down console: grey page, floating white card, teal accent.
+    private static final int TEXT_MAIN = 0xFF2A3138;
+    private static final int TEXT_SUB = 0xFF6E7882;
+    private static final int SURFACE_IDLE = 0xFFEDF0F2;
+    private static final int SURFACE_ROW = 0xFFF4F6F8;
+    private static final int SHEET_BORDER = 0xFFE2E6EA;
+    private static final int ACCENT = 0xFF2AA79B;
+    private static final int ACCENT_DEEP = 0xFF12857B;
+    private static final int ACCENT_SOFT = 0x3322A699;
+    private static final int SOFT_RED = 0xFFC0453B;
+    private static final int[] SHEET_COLORS = {0xFFFEFEFE, 0xFFF5F7F8};
+
     public interface Listener {
         /** Bring the app to the foreground on its current display. */
         void onForeground(Shell.RootTask task);
@@ -72,18 +84,27 @@ public class RecentsPanel extends FrameLayout {
 
         // Dim layer behind the card; tapping it closes the panel.
         scrim = new View(wc);
-        scrim.setBackgroundColor(0xB80B1020);
+        scrim.setBackgroundColor(0x66000000);
         scrim.setOnClickListener(v -> dismissAnimated());
         addView(scrim, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         card = new LinearLayout(wc);
         card.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(0xF21A2033);
-        cardBg.setCornerRadius(Util.dp(wc, 22));
-        cardBg.setStroke(Math.max(1, Util.dp(wc, 1)), 0x33FFFFFF);
+        GradientDrawable cardBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, SHEET_COLORS);
+        float cardRadius = Util.dp(wc, 20);
+        cardBg.setCornerRadius(cardRadius);
+        cardBg.setStroke(Math.max(1, Util.dp(wc, 1)), SHEET_BORDER);
         card.setBackground(cardBg);
-        int padH = Util.dp(wc, 18);
+        card.setElevation(Util.dp(wc, 5));
+        card.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View view, android.graphics.Outline outline) {
+                if (view.getWidth() > 0 && view.getHeight() > 0) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cardRadius);
+                }
+            }
+        });
+        int padH = Util.dp(wc, 16);
         card.setPadding(padH, Util.dp(wc, 12), padH, Util.dp(wc, 14));
         card.setClickable(true); // consume clicks so they don't dismiss
 
@@ -94,42 +115,64 @@ public class RecentsPanel extends FrameLayout {
 
         TextView title = new TextView(wc);
         title.setText("最近任务");
-        title.setTextColor(0xFFFFFFFF);
+        title.setTextColor(TEXT_MAIN);
         title.setTextSize(18);
         title.getPaint().setFakeBoldText(true);
         header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+        int bp = Util.dp(wc, 12);
+        int bpv = Util.dp(wc, 6);
         btnCloseAll = new TextView(wc);
         btnCloseAll.setText("全部关闭");
-        btnCloseAll.setTextColor(0xFFFFA3A3);
-        btnCloseAll.setTextSize(13.5f);
+        btnCloseAll.setTextColor(SOFT_RED);
+        btnCloseAll.setTextSize(12.5f);
         btnCloseAll.setSingleLine(true);
-        int bp = Util.dp(wc, 8);
-        btnCloseAll.setPadding(bp, bp, bp, bp);
+        btnCloseAll.setGravity(Gravity.CENTER);
+        btnCloseAll.setIncludeFontPadding(false);
+        GradientDrawable closeAllBg = new GradientDrawable();
+        closeAllBg.setCornerRadius(Util.dp(wc, 15));
+        closeAllBg.setColor(0xFFFDF2F1);
+        closeAllBg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFF0C7C3);
+        btnCloseAll.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22C0453B), closeAllBg, null));
+        btnCloseAll.setPadding(bp, bpv, bp, bpv);
         btnCloseAll.setOnClickListener(v -> {
             if (tasks.isEmpty()) return;
             btnCloseAll.setEnabled(false);
             btnCloseAll.setAlpha(0.4f);
             l.onCloseAll();
         });
-        header.addView(btnCloseAll);
+        LinearLayout.LayoutParams calp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, Util.dp(wc, 30));
+        calp.setMarginStart(Util.dp(wc, 6));
+        header.addView(btnCloseAll, calp);
 
         TextView close = new TextView(wc);
         close.setText("关闭");
-        close.setTextColor(0xFF9DB8FF);
-        close.setTextSize(14);
-        close.setPadding(bp, bp, bp, bp);
+        close.setTextColor(0xFFFFFFFF);
+        close.setTextSize(12.5f);
+        close.setSingleLine(true);
+        close.setGravity(Gravity.CENTER);
+        close.setIncludeFontPadding(false);
+        GradientDrawable closeBg = new GradientDrawable();
+        closeBg.setCornerRadius(Util.dp(wc, 15));
+        closeBg.setColor(ACCENT);
+        closeBg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFF7FD3C7);
+        close.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), closeBg, null));
+        close.setPadding(Util.dp(wc, 14), bpv, Util.dp(wc, 14), bpv);
         close.setOnClickListener(v -> dismissAnimated());
-        header.addView(close);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, Util.dp(wc, 30));
+        clp.setMarginStart(Util.dp(wc, 6));
+        header.addView(close, clp);
         card.addView(header);
 
         TextView sub = new TextView(wc);
         sub.setText(showMove
                 ? "点按应用切到前台，右侧可移到另一块屏或关闭任务"
                 : "点按应用切到前台，右侧 ✕ 可关闭任务");
-        sub.setTextColor(0xFF94A3B8);
+        sub.setTextColor(TEXT_SUB);
         sub.setTextSize(12);
-        sub.setPadding(0, Util.dp(wc, 2), 0, Util.dp(wc, 6));
+        sub.setPadding(0, Util.dp(wc, 6), 0, Util.dp(wc, 6));
         card.addView(sub);
 
         content = new LinearLayout(wc);
@@ -154,7 +197,7 @@ public class RecentsPanel extends FrameLayout {
         if (empty) {
             TextView tv = new TextView(app);
             tv.setText("没有可切换的应用");
-            tv.setTextColor(0xFF94A3B8);
+            tv.setTextColor(TEXT_SUB);
             tv.setTextSize(14);
             tv.setGravity(Gravity.CENTER);
             tv.setPadding(0, Util.dp(app, 28), 0, Util.dp(app, 28));
@@ -229,9 +272,9 @@ public class RecentsPanel extends FrameLayout {
         row.setPadding(ph, pv, ph, pv);
 
         GradientDrawable rowBg = new GradientDrawable();
-        rowBg.setColor(0x14FFFFFF);
+        rowBg.setColor(SURFACE_ROW);
         rowBg.setCornerRadius(Util.dp(wc, 14));
-        row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), rowBg, null));
+        row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x1F000000), rowBg, null));
 
         ImageView icon = new ImageView(wc);
         int isz = Util.dp(wc, 38);
@@ -250,7 +293,7 @@ public class RecentsPanel extends FrameLayout {
 
         TextView name = new TextView(wc);
         name.setText(t.label(app));
-        name.setTextColor(0xFFFFFFFF);
+        name.setTextColor(TEXT_MAIN);
         name.setTextSize(15);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
@@ -259,7 +302,7 @@ public class RecentsPanel extends FrameLayout {
         TextView info = new TextView(wc);
         boolean onLower = t.displayId == Prefs.LOWER_DISPLAY;
         info.setText((onLower ? "当前在下屏" : "当前在上屏") + " · " + t.pkg);
-        info.setTextColor(0xFF94A3B8);
+        info.setTextColor(TEXT_SUB);
         info.setTextSize(11.5f);
         info.setSingleLine(true);
         info.setEllipsize(TextUtils.TruncateAt.END);
@@ -274,18 +317,19 @@ public class RecentsPanel extends FrameLayout {
         if (showMove) {
             TextView move = new TextView(wc);
             move.setText(onLower ? "移到上屏" : "移到下屏");
-            move.setTextColor(0xFFB9CCFF);
+            move.setTextColor(ACCENT_DEEP);
             move.setTextSize(12.5f);
             move.setSingleLine(true);
             move.setGravity(Gravity.CENTER);
+            move.setIncludeFontPadding(false);
             int mph = Util.dp(wc, 12);
             int mpv = Util.dp(wc, 7);
             move.setPadding(mph, mpv, mph, mpv);
             GradientDrawable chip = new GradientDrawable();
-            chip.setColor(0x1F9DB8FF);
+            chip.setColor(ACCENT_SOFT);
             chip.setCornerRadius(Util.dp(wc, 18));
-            chip.setStroke(Math.max(1, Util.dp(wc, 1)), 0x669DB8FF);
-            move.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), chip, null));
+            chip.setStroke(Math.max(1, Util.dp(wc, 1)), 0x662AA79B);
+            move.setBackground(new RippleDrawable(ColorStateList.valueOf(0x332AA79B), chip, null));
             move.setClickable(true);
             move.setOnClickListener(v -> listener.onMove(t));
             row.addView(move);
@@ -294,7 +338,7 @@ public class RecentsPanel extends FrameLayout {
         // Round ✕ chip: close (remove) this task.
         TextView kill = new TextView(wc);
         kill.setText("✕");
-        kill.setTextColor(0xFFFFB4B4);
+        kill.setTextColor(SOFT_RED);
         kill.setTextSize(13f);
         kill.setSingleLine(true);
         kill.setGravity(Gravity.CENTER);
@@ -303,7 +347,7 @@ public class RecentsPanel extends FrameLayout {
         killBg.setShape(GradientDrawable.OVAL);
         killBg.setColor(0x1FF87171);
         killBg.setStroke(Math.max(1, Util.dp(wc, 1)), 0x66F87171);
-        kill.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), killBg, null));
+        kill.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33F87171), killBg, null));
         kill.setClickable(true);
         kill.setContentDescription("关闭任务");
         kill.setOnClickListener(v -> {

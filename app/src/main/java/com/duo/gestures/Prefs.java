@@ -190,9 +190,15 @@ public final class Prefs {
     public boolean panelStatusEnabled() { return sp.getBoolean(K_PANEL_STATUS, true); }
     public void setPanelStatusEnabled(boolean v) { sp.edit().putBoolean(K_PANEL_STATUS, v).apply(); }
 
-    /** Which display the console's one-tap launch sends an app to: 0 = upper, 1 = lower. */
-    public int shadeLaunchTarget() { return clamp(sp.getInt("shade_launch_target", LOWER_DISPLAY), 0, LOWER_DISPLAY); }
-    public void setShadeLaunchTarget(int v) { sp.edit().putInt("shade_launch_target", clamp(v, 0, LOWER_DISPLAY)).apply(); }
+    /** Remembered console launch screen for one app: 0 = upper (default), 1 = lower. */
+    public int shadeTargetFor(String comp) {
+        if (comp == null) return UPPER_DISPLAY;
+        return clamp(sp.getInt("shade_app_display_" + comp, UPPER_DISPLAY), 0, LOWER_DISPLAY);
+    }
+    public void setShadeTargetFor(String comp, int display) {
+        if (comp == null) return;
+        sp.edit().putInt("shade_app_display_" + comp, clamp(display, 0, LOWER_DISPLAY)).apply();
+    }
 
     /** Double-tap BACK switches the focused display (upper <-> lower). */
     public boolean backDoubleTapEnabled() { return sp.getBoolean(K_BACK_DBL, true); }

@@ -10,8 +10,8 @@ android {
         applicationId "com.duo.gestures"
         minSdk 30
         targetSdk 36
-        versionCode 8
-        versionName "1.2.4"
+        versionCode 11
+        versionName "1.2.7"
     }
 
     buildTypes {

@@ -11,7 +11,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 
 /**
- * The console's two peer tabs ("全部应用" | "游戏伴侣") drawn by hand so the teal selection pill
+ * The console's two peer tabs ("全部应用" | "文档助手") drawn by hand so the teal selection pill
  * can behave like a sticky drop: it travels between the tabs with the page position and, while
  * in transit, stretches into a thin-waisted bridge that visually glues the two tabs together
  * before pinching off over the destination tab.
@@ -30,7 +30,7 @@ public class StickyTabsView extends View {
     private static final int SURFACE_IDLE = 0xFFEDF0F2;
     private static final int ACCENT = 0xFF2AA79B;
 
-    private final String[] labels = {"全部应用", "游戏伴侣"};
+    private final String[] labels = {"全部应用", "文档助手"};
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path indPath = new Path();
@@ -42,7 +42,7 @@ public class StickyTabsView extends View {
     private final int heightPx;
     private final int touchSlop;
 
-    /** 0 = 全部应用 selected, 1 = 游戏伴侣 selected; values in between = mid transition. */
+    /** 0 = 全部应用 selected, 1 = 文档助手 selected; values in between = mid transition. */
     private float progress = 0f;
     private OnTabClick clickListener;
     private int downTab = -1;

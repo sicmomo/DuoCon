@@ -3,7 +3,7 @@
 
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- 游戏伴侣：读取本机的 txt / html / pdf 文档（在系统设置中授予「所有文件访问权限」） -->
+    <!-- 文档助手：读取本机的 txt / html / pdf 文档（在系统设置中授予「所有文件访问权限」） -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- 不申请 INTERNET 权限：HTML 只用 WebView 离线渲染本地文件，应用仍然不联网 -->
 

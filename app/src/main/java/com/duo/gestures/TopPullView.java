@@ -16,11 +16,17 @@ import android.view.ViewConfiguration;
  */
 public class TopPullView extends View {
     public interface Callback {
+        /** Finger touched the strip: warm up the panel so the drag itself does no window/layout work. */
+        void onPullStart(float x);
+
         /** Finger dragged down by dy (px) from the top edge; x is the current touch x on screen. */
         void onPullMove(float dy, float x);
 
         /** Drag ended; dy is the final downward distance, x the final touch x. */
         void onPullRelease(float dy, float x, boolean cancelled);
+
+        /** Touch ended without dragging (a plain tap on the strip): discard any warmed-up panel. */
+        void onPullCancel();
     }
 
     private final Callback callback;
@@ -90,6 +96,7 @@ public class TopPullView extends View {
                     threshold = Math.max(Util.dp(getContext(), 18), getHeight() * 0.85f);
                 }
                 invalidate();
+                if (callback != null) callback.onPullStart(e.getX());
                 return true;
 
             case MotionEvent.ACTION_MOVE: {
@@ -121,7 +128,11 @@ public class TopPullView extends View {
                 active = false;
                 progress = 0f;
                 invalidate();
-                if (wasActive && callback != null) callback.onPullRelease(dy, x, cancelled);
+                if (wasActive && callback != null) {
+                    callback.onPullRelease(dy, x, cancelled);
+                } else if (!wasActive && callback != null) {
+                    callback.onPullCancel();
+                }
                 return true;
             }
 

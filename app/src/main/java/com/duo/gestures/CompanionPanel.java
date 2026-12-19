@@ -42,7 +42,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * "游戏伴侣" — the in-console document reader. Everything renders inside the console's own white
+ * "文档助手" — the in-console document reader. Everything renders inside the console's own white
  * sheet (above any dual-screen game window on the lower display) instead of launching another
  * app: TXT as a text view, HTML in a WebView, PDF page-by-page through PdfRenderer.
  *
@@ -131,7 +131,7 @@ public class CompanionPanel extends FrameLayout {
         root.setOrientation(LinearLayout.VERTICAL);
         addView(root, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        // The page has no header of its own: the console's single tab row ("全部应用 | 游戏伴侣"
+        // The page has no header of its own: the console's single tab row ("全部应用 | 文档助手"
         // plus this screen's compact controls) is the header, so the document gets the whole height.
         contentBox = new FrameLayout(wc);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
@@ -150,8 +150,37 @@ public class CompanionPanel extends FrameLayout {
             renderHome();
             return;
         }
-        if (mode == MODE_HOME) renderHome();     // refresh permission state and the recent list
-        else notifyHeader();
+        if (mode == MODE_HOME) {
+            renderHome();     // refresh permission state and the recent list
+        } else {
+            if (docType == DOC_HTML && webView != null) kickWebViewRedraw();
+            notifyHeader();
+        }
+    }
+
+    /**
+     * The console window is detached while collapsed and re-attached on the next pull-down. A
+     * WebView kept alive across that detach/attach cycle can keep showing a stale blank frame in
+     * full-screen reading until something forces it to repaint; briefly toggle its visibility and
+     * nudge the scroll position so the renderer produces a fresh frame without reloading the page
+     * (the document's scroll position and in-page state stay intact).
+     */
+    private void kickWebViewRedraw() {
+        final WebView wv = webView;
+        if (wv == null) return;
+        wv.post(() -> {
+            if (wv != webView) return;
+            wv.setVisibility(View.INVISIBLE);
+            wv.post(() -> {
+                if (wv != webView) return;
+                wv.setVisibility(View.VISIBLE);
+                int x = wv.getScrollX(), y = wv.getScrollY();
+                wv.scrollTo(x, y + 1);
+                wv.scrollTo(x, y);
+                wv.requestLayout();
+                wv.invalidate();
+            });
+        });
     }
 
     /** Console was collapsed: remember the reading position, keep the document loaded. */
@@ -196,7 +225,7 @@ public class CompanionPanel extends FrameLayout {
         built = false;
     }
 
-    /** Tapping the active "游戏伴侣" tab again returns to the companion home screen. */
+    /** Tapping the active "文档助手" tab again returns to the companion home screen. */
     public void goHome() {
         if (!built) return;
         if (mode != MODE_HOME) {
