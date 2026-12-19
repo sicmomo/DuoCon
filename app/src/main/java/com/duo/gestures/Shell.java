@@ -1,10 +1,10 @@
 package com.duo.gestures;
 
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-
 import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -188,14 +188,85 @@ public final class Shell {
     public static boolean launchOnDisplay(String component, int displayId) {
         ShizukuExec.Result r = ShizukuExec.exec("am start --display " + displayId + " -n " + component, 8000);
         boolean failed = r.out.contains("Error") || r.err.contains("Exception") || r.out.contains("Exception");
-        return r.code == 0 && !failed;
+        if (r.code != 0 || failed) return false;
+        String pkg = component == null ? null : component.substring(0, Math.max(0, component.indexOf('/')));
+        // A task that already existed on the other display is only *moved* here by `am start
+        // --display`: the system drops it below whatever opaque task already sits on that display
+        // (e.g. a secondary-home launcher), so it is launched but never shown. Bring it to the
+        // front of this display's area when that happened.
+        boolean visible = false;
+        for (int i = 0; i < 3 && !visible; i++) {
+            if (i > 0) sleep(220);
+            visible = isTaskVisibleOnDisplay(pkg, displayId);
+        }
+        if (!visible) {
+            ShizukuExec.exec("am start --display " + displayId
+                    + " --activity-reorder-to-front -n " + component, 8000);
+        }
+        return true;
+    }
+
+    /**
+     * True when a task of the given package sits on the given display and the system reports it as
+     * visible. An existing task that was just moved to this display reports visible=false while an
+     * opaque window above it (a secondary-home launcher, a presentation, …) keeps it covered.
+     */
+    public static boolean isTaskVisibleOnDisplay(String pkg, int displayId) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        ShizukuExec.Result r = ShizukuExec.exec(
+                "dumpsys activity activities | grep -E 'Display #|^  *\\* Task'", 8000);
+        if (r.out == null || r.out.isEmpty()) return false;
+        int display = -1;
+        for (String raw : r.out.split("\n")) {
+            String l = raw.trim();
+            if (l.startsWith("Display #")) {
+                int i = "Display #".length();
+                int j = i;
+                while (j < l.length() && Character.isDigit(l.charAt(j))) j++;
+                display = j > i ? Integer.parseInt(l.substring(i, j)) : -1;
+                continue;
+            }
+            if (display != displayId || !l.startsWith("* Task{")) continue;
+            if (!l.contains(" " + pkg + " ") && !l.contains(":" + pkg + " ")) continue;
+            if (l.contains("visible=true")) return true;
+        }
+        return false;
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Launcher activity of a package. After an app navigates into an inner activity (e.g. a game)
+     * the stack's topActivity is usually not exported, so `am start -n topActivity` fails with a
+     * SecurityException. Reordering the exported launcher activity brings the whole task forward.
+     */
+    public static String launcherComponent(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return null;
+        ShizukuExec.Result r = ShizukuExec.exec(
+                "cmd package resolve-activity --brief -a android.intent.action.MAIN "
+                        + "-c android.intent.category.LAUNCHER " + pkg, 5000);
+        if (r.out == null) return null;
+        for (String raw : r.out.split("\n")) {
+            String s = raw.trim();
+            if (s.startsWith(pkg + "/") && s.length() > pkg.length() + 1) return s;
+        }
+        return null;
     }
 
     public static boolean bringToDisplay(RootTask t, int displayId) {
         if (t == null || t.component == null) return false;
         if (t.displayId == displayId) {
+            String comp = t.component;
+            String launcher = launcherComponent(t.pkg);
+            if (launcher != null) comp = launcher;
             ShizukuExec.Result r = ShizukuExec.exec(
-                    "am start --display " + displayId + " --activity-reorder-to-front -n " + t.component, 8000);
+                    "am start --display " + displayId + " --activity-reorder-to-front -n " + comp, 8000);
             boolean failed = r.out.contains("Error") || r.err.contains("Exception") || r.out.contains("Exception");
             return r.code == 0 && !failed;
         }
@@ -207,19 +278,96 @@ public final class Shell {
         return displayId == Prefs.UPPER_DISPLAY ? Prefs.LOWER_DISPLAY : Prefs.UPPER_DISPLAY;
     }
 
+    /** True when the task with the given root id currently lives on the given display. */
+    public static boolean isTaskOnDisplay(int rootId, int displayId) {
+        for (RootTask t : getRootTasks()) {
+            if (t.rootId == rootId) return t.displayId == displayId;
+        }
+        return false;
+    }
+
+    /** True when both component strings point at the same package + activity class. */
+    public static boolean sameActivity(String compA, String compB) {
+        try {
+            ComponentName a = ComponentName.unflattenFromString(Util.safe(compA));
+            ComponentName b = ComponentName.unflattenFromString(Util.safe(compB));
+            return a != null && b != null
+                    && a.getPackageName().equals(b.getPackageName())
+                    && a.getClassName().equals(b.getClassName());
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * Packages that own a visible PRESENTATION window on the given display. Such windows sit above
+     * every normal app window, so apps launched underneath stay hidden (e.g. dual-screen games
+     * like Peanuts Native draw their companion UI on the lower display this way).
+     */
+    public static List<String> presentationPackagesOnDisplay(int displayId) {
+        List<String> out = new ArrayList<>();
+        ShizukuExec.Result r = ShizukuExec.exec(
+                "dumpsys window windows | grep -E 'Window #|mDisplayId=|package=|mAttrs=|isOnScreen='", 8000);
+        int disp = -1;
+        String pkg = null;
+        boolean pres = false;
+        boolean on = false;
+        for (String raw : r.out.split("\n")) {
+            String l = raw.trim();
+            if (l.startsWith("Window #")) {
+                if (pres && on && disp == displayId && pkg != null && !out.contains(pkg)) out.add(pkg);
+                disp = -1;
+                pkg = null;
+                pres = false;
+                on = false;
+                continue;
+            }
+            int di = l.indexOf("mDisplayId=");
+            if (di >= 0) {
+                int i = di + "mDisplayId=".length();
+                int j = i;
+                while (j < l.length() && Character.isDigit(l.charAt(j))) j++;
+                if (j > i) {
+                    try { disp = Integer.parseInt(l.substring(i, j)); } catch (Throwable ignored) { }
+                }
+                continue;
+            }
+            int pi = l.indexOf("package=");
+            if (pi >= 0) {
+                int i = pi + "package=".length();
+                int j = i;
+                while (j < l.length() && l.charAt(j) != ' ' && l.charAt(j) != '\t') j++;
+                if (j > i) pkg = l.substring(i, j);
+                continue;
+            }
+            if (l.contains("mAttrs=") && l.contains("ty=PRESENTATION")) {
+                pres = true;
+                continue;
+            }
+            if (l.startsWith("isOnScreen=true")) on = true;
+        }
+        if (pres && on && disp == displayId && pkg != null && !out.contains(pkg)) out.add(pkg);
+        return out;
+    }
+
     /** Brings an existing task to the foreground on the display where it currently lives. */
     public static boolean bringToFront(RootTask t) {
         if (t == null || t.component == null) return false;
         return bringToDisplay(t, t.displayId);
     }
 
-    /** Moves a task to the other screen (and brings it to the foreground there). */
-    public static boolean moveToOtherDisplay(RootTask t) {
-        if (t == null) return false;
-        return moveStack(t.rootId, otherDisplay(t.displayId));
+    /**
+     * Removes the task from recents (same effect as swiping it away on the system recents screen).
+     * On this platform the root task id equals the task id for normal app tasks.
+     */
+    public static boolean removeTask(RootTask t) {
+        if (t == null || t.rootId <= 0) return false;
+        ShizukuExec.Result r = ShizukuExec.exec("am stack remove " + t.rootId, 8000);
+        boolean failed = r.out.contains("Exception") || r.err.contains("Exception") || r.out.contains("Error");
+        return r.code == 0 && !failed;
     }
 
-    // ------------------------------------------------------------------ focus display / quick settings / notifications
+    // ------------------------------------------------------------------ focus display
 
     /**
      * Makes the given display the system's top-focused display (the one that receives physical
@@ -229,150 +377,6 @@ public final class Shell {
     public static boolean focusDisplay(int displayId) {
         ShizukuExec.Result r = ShizukuExec.exec("input -d " + displayId + " keyevent 0", 5000);
         return r.code == 0;
-    }
-
-    /** All quick tiles that can be placed on the lower pull-down panel, in default order. */
-    public static final String[] ALL_TILE_IDS = {
-            "wifi", "bt", "dnd", "airplane", "rotate", "dark", "location", "stayawake"
-    };
-
-    public static boolean isKnownTile(String id) {
-        if (id == null) return false;
-        for (String t : ALL_TILE_IDS) if (t.equals(id)) return true;
-        return false;
-    }
-
-    public static class QuickState {
-        public boolean wifi;
-        public boolean bluetooth;
-        public boolean dnd;
-        public boolean airplane;
-        public boolean autoRotate;
-        public boolean darkMode;
-        public boolean location;
-        public boolean stayAwake;
-        public int brightness = 128;
-    }
-
-    public static QuickState getQuickState() {
-        QuickState s = new QuickState();
-        ShizukuExec.Result r = ShizukuExec.exec(
-                "echo wifi=$(settings get global wifi_on);"
-                        + "echo bt=$(settings get global bluetooth_on);"
-                        + "echo dnd=$(settings get global zen_mode);"
-                        + "echo air=$(settings get global airplane_mode_on);"
-                        + "echo rot=$(settings get system accelerometer_rotation);"
-                        + "echo dark=$(settings get secure ui_night_mode);"
-                        + "echo loc=$(settings get secure location_mode);"
-                        + "echo stay=$(settings get global stay_on_while_plugged_in);"
-                        + "echo bright=$(settings get system screen_brightness)", 6000);
-        Map<String, String> m = new HashMap<>();
-        for (String raw : r.out.split("\n")) {
-            int i = raw.indexOf('=');
-            if (i > 0) m.put(raw.substring(0, i).trim(), raw.substring(i + 1).trim());
-        }
-        s.wifi = "1".equals(m.get("wifi"));
-        s.bluetooth = "1".equals(m.get("bt"));
-        String dnd = m.get("dnd");
-        s.dnd = dnd != null && !"null".equals(dnd) && !"0".equals(dnd);
-        s.airplane = "1".equals(m.get("air"));
-        s.autoRotate = !"0".equals(m.get("rot"));
-        s.darkMode = "2".equals(m.get("dark"));
-        String loc = m.get("loc");
-        s.location = loc != null && !"null".equals(loc) && !"0".equals(loc);
-        String stay = m.get("stay");
-        s.stayAwake = stay != null && !"null".equals(stay) && !"0".equals(stay);
-        try {
-            s.brightness = Math.max(0, Math.min(255, Integer.parseInt(m.get("bright"))));
-        } catch (Throwable ignored) { }
-        return s;
-    }
-
-    /** Toggles one quick-settings tile; id is one of ALL_TILE_IDS. */
-    public static boolean setQuickTile(String id, boolean on) {
-        String cmd;
-        switch (Util.safe(id)) {
-            case "wifi":
-                cmd = "cmd wifi set-wifi-enabled " + (on ? "enabled" : "disabled");
-                break;
-            case "bt":
-                cmd = "cmd bluetooth_manager " + (on ? "enable" : "disable");
-                break;
-            case "dnd":
-                cmd = "cmd notification set_dnd " + (on ? "on" : "off");
-                break;
-            case "airplane":
-                cmd = "cmd connectivity airplane-mode " + (on ? "enable" : "disable");
-                break;
-            case "rotate":
-                cmd = "settings put system accelerometer_rotation " + (on ? "1" : "0");
-                break;
-            case "dark":
-                cmd = "cmd uimode night " + (on ? "yes" : "no");
-                break;
-            case "location":
-                cmd = "cmd location set-location-enabled " + (on ? "true" : "false");
-                break;
-            case "stayawake":
-                cmd = "settings put global stay_on_while_plugged_in " + (on ? "7" : "0");
-                break;
-            default:
-                return false;
-        }
-        return ok(ShizukuExec.exec(cmd, 8000));
-    }
-
-    public static String tileLabel(String id) {
-        switch (Util.safe(id)) {
-            case "wifi":
-                return "Wi-Fi";
-            case "bt":
-                return "蓝牙";
-            case "dnd":
-                return "勿扰模式";
-            case "airplane":
-                return "飞行模式";
-            case "rotate":
-                return "自动旋转";
-            case "dark":
-                return "深色模式";
-            case "location":
-                return "定位";
-            case "stayawake":
-                return "充电常亮";
-            default:
-                return id;
-        }
-    }
-
-    public static boolean setBrightness(int value) {
-        int v = Math.max(1, Math.min(255, value));
-        return ok(ShizukuExec.exec(
-                "settings put system screen_brightness_mode 0; settings put system screen_brightness " + v, 5000));
-    }
-
-    public static boolean grantNotifListener() {
-        return ok(ShizukuExec.exec(
-                "cmd notification allow_listener " + NotificationCollector.COMPONENT, 8000));
-    }
-
-    /** Component of the package's launcher activity, or null when it has none. */
-    public static String launcherComponentFor(Context ctx, String pkg) {
-        if (pkg == null) return null;
-        try {
-            Intent i = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
-            if (i == null || i.getComponent() == null) return null;
-            return i.getComponent().getPackageName() + "/" + i.getComponent().getClassName();
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static boolean ok(ShizukuExec.Result r) {
-        if (r == null || r.code != 0) return false;
-        String o = Util.safe(r.out);
-        String e = Util.safe(r.err);
-        return !o.contains("Error") && !o.contains("Exception") && !e.contains("Exception");
     }
 
     /** Installed launcher apps for the "launch app" action picker. */

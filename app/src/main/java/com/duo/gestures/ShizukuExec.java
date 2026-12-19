@@ -44,25 +44,11 @@ public final class ShizukuExec {
         if (initialized) return;
         initialized = true;
         try {
-            Shizuku.addBinderReceivedListenerSticky(() -> {
-                LogBus.add("Shizuku 服务已连接（v" + safeVersion() + "）");
-                notifyListeners();
-            });
-            Shizuku.addBinderDeadListener(() -> {
-                LogBus.add("Shizuku 服务已断开");
-                notifyListeners();
-            });
-            Shizuku.addRequestPermissionResultListener((requestCode, grantResult) -> {
-                LogBus.add("Shizuku 授权结果：" + (grantResult == PackageManager.PERMISSION_GRANTED ? "已允许" : "被拒绝"));
-                notifyListeners();
-            });
-        } catch (Throwable t) {
-            LogBus.add("初始化 Shizuku 监听失败：" + t);
+            Shizuku.addBinderReceivedListenerSticky(() -> notifyListeners());
+            Shizuku.addBinderDeadListener(() -> notifyListeners());
+            Shizuku.addRequestPermissionResultListener((requestCode, grantResult) -> notifyListeners());
+        } catch (Throwable ignored) {
         }
-    }
-
-    private static String safeVersion() {
-        try { return String.valueOf(Shizuku.getVersion()); } catch (Throwable t) { return "?"; }
     }
 
     private static void notifyListeners() {
@@ -91,8 +77,7 @@ public final class ShizukuExec {
     public static void requestPermission() {
         try {
             Shizuku.requestPermission(REQ_PERMISSION);
-        } catch (Throwable t) {
-            LogBus.add("请求 Shizuku 授权失败：" + t.getClass().getSimpleName() + " " + t.getMessage());
+        } catch (Throwable ignored) {
         }
     }
 
@@ -119,6 +104,15 @@ public final class ShizukuExec {
 
     public static Result exec(String cmd) {
         return exec(cmd, 8000);
+    }
+
+    /**
+     * Starts a long-lived shell process (e.g. {@code cat /dev/input/event8}) and hands it back so
+     * the caller can stream its stdout. The caller owns the process and must destroy it.
+     */
+    public static IRemoteProcess open(String cmd) throws Exception {
+        if (!hasPermission()) throw new IllegalStateException("Shizuku 未授权");
+        return service().newProcess(new String[]{"sh", "-c", cmd}, null, null);
     }
 
     private static String readAll(ParcelFileDescriptor pfd) throws Exception {

@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:id="@+id/scrollMain"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/bg"
@@ -42,13 +40,12 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="上屏原生手势 · 下屏独立手势 · 下拉菜单 · 长按切屏 · 双击切焦点"
+                    android:text="上屏原生手势 · 下屏独立手势 · 快捷应用面板 · 长按切屏 · 双击切焦点"
                     android:textColor="@color/ink2"
                     android:textSize="12.5sp" />
             </LinearLayout>
 
             <TextView
-                android:id="@+id/tvDevice"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="@drawable/bg_chip"
@@ -63,7 +60,7 @@
         </LinearLayout>
 
         <!-- ===== Status card ===== -->
-        <com.google.android.material.card.MaterialCardView
+        <FrameLayout
             style="@style/DuoCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -118,9 +115,9 @@
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <com.google.android.material.button.MaterialButton
+                    <Button
                         android:id="@+id/btnA11y"
-                        style="@style/Widget.Material3.Button.TonalButton"
+                        style="@style/ButtonTonal"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:minHeight="0dp"
@@ -168,9 +165,9 @@
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <com.google.android.material.button.MaterialButton
+                    <Button
                         android:id="@+id/btnShizuku"
-                        style="@style/Widget.Material3.Button.TonalButton"
+                        style="@style/ButtonTonal"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:minHeight="0dp"
@@ -187,7 +184,7 @@
                     android:layout_marginTop="14dp"
                     android:background="@color/stroke" />
 
-                <com.google.android.material.materialswitch.MaterialSwitch
+                <Switch
                     android:id="@+id/swMaster"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -196,10 +193,10 @@
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
             </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
+        </FrameLayout>
 
         <!-- ===== Upper screen card ===== -->
-        <com.google.android.material.card.MaterialCardView
+        <FrameLayout
             style="@style/DuoCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content">
@@ -340,10 +337,10 @@
                     android:layout_marginTop="12dp"
                     android:text="上屏沿用系统手势，由系统独立处理，下屏的设置不会改动上屏。" />
             </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
+        </FrameLayout>
 
         <!-- ===== Lower screen card ===== -->
-        <com.google.android.material.card.MaterialCardView
+        <FrameLayout
             style="@style/DuoCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content">
@@ -396,7 +393,7 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <com.google.android.material.materialswitch.MaterialSwitch
+                <Switch
                     android:id="@+id/swLower"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -443,7 +440,7 @@
                             android:textSize="11.5sp" />
                     </LinearLayout>
 
-                    <com.google.android.material.button.MaterialButton
+                    <Button
                         android:id="@+id/btnSwipeAction"
                         style="@style/PickerButton"
                         android:layout_width="wrap_content"
@@ -480,7 +477,7 @@
                             android:textSize="11.5sp" />
                     </LinearLayout>
 
-                    <com.google.android.material.button.MaterialButton
+                    <Button
                         android:id="@+id/btnHoldAction"
                         style="@style/PickerButton"
                         android:layout_width="wrap_content"
@@ -552,7 +549,48 @@
                     android:layout_marginTop="2dp"
                     android:max="500" />
 
-                <com.google.android.material.materialswitch.MaterialSwitch
+                <!-- haptic feedback -->
+                <Switch
+                    android:id="@+id/swVibrate"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="手势震动反馈"
+                    android:textColor="@color/ink"
+                    android:textSize="14sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        style="@style/RowLabel"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="震动强度" />
+
+                    <TextView
+                        android:id="@+id/tvVibrateValue"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="100%"
+                        android:textColor="@color/chipText"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <SeekBar
+                    android:id="@+id/sbVibrate"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:max="80" />
+
+                <Switch
                     android:id="@+id/swPill"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -561,16 +599,16 @@
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
 
-                <com.google.android.material.materialswitch.MaterialSwitch
+                <Switch
                     android:id="@+id/swShade"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="启用下屏下拉菜单（顶部下滑）"
+                    android:text="启用下屏快捷应用面板（顶部下滑）"
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
 
-                <com.google.android.material.materialswitch.MaterialSwitch
+                <Switch
                     android:id="@+id/swTopPill"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -579,7 +617,7 @@
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
 
-                <!-- quick tiles of the pull-down panel -->
+                <!-- custom hotkeys that open the pull-down console -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -597,24 +635,62 @@
                             style="@style/RowLabel"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="下拉菜单磁贴" />
+                            android:text="按键快捷打开控制台" />
 
                         <TextView
-                            android:id="@+id/tvShadeTiles"
+                            android:id="@+id/tvConsoleKeys"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="已启用 8 项 · 每行 4 个"
+                            android:text="未设置 · 点击「设置」添加"
                             android:textColor="@color/ink2"
                             android:textSize="11.5sp" />
                     </LinearLayout>
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnShadeTiles"
+                    <Button
+                        android:id="@+id/btnConsoleKeys"
                         style="@style/PickerButton"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="自定义" />
+                        android:text="设置" />
+                </LinearLayout>
+
+                <!-- app shortcuts of the pull-down panel -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/RowLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="下拉面板应用与排序" />
+
+                        <TextView
+                            android:id="@+id/tvShadeApps"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="分类 全部 · 名称 A→Z · 默认 15 格"
+                            android:textColor="@color/ink2"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnShadeApps"
+                        style="@style/PickerButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="排序设置" />
                 </LinearLayout>
 
                 <TextView
@@ -622,9 +698,55 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="从下屏顶部向下滑，打开与上屏下拉功能一致的快捷面板：磁贴开关（每行 4 项，可自定义显示内容与顺序）、亮度调节和通知列表；点击通知可在下屏打开对应应用。上屏下拉仍由系统原生处理。" />
+                    android:text="从下屏顶部向下滑，整块面板跟手自顶部下滑打开：顶部一行按上屏状态栏方式显示时间日期、应用通知图标（左）与 Wi‑Fi、VPN、无线调试等系统状态图标（右）；下方是口袋掌游式分类菜单（全部 / 游戏 / 模拟器 / 系统应用），点按或按 L1 / R1 切换，右侧按钮打开排序菜单（按名称 / 最近使用时间 / 启动次数的升降序与自定义顺序）。自定义顺序可在面板中长按拖动图标并自动记忆；手柄方向键选择应用时显示青绿色四角 L 形角标。屏幕底部常驻铺满整宽的「上屏启动(A) / 下屏启动(X)」横条：点按应用只移动角标，再点横条决定打开到上屏或下屏（手柄按 A 直接上屏启动、按 X 直接下屏启动），所有应用（含双屏应用）都由你选屏，且只操作选中的那块屏。应用网格每行 5 个，默认只显示 15 格，点最后一格「更多」展开该分类全部应用，展开后可收起或点「设置」打开双屏手势主界面。只有从底部区域上滑才收起整块面板，也可按 B / 返回键收起。" />
 
-                <com.google.android.material.materialswitch.MaterialSwitch
+                <Switch
+                    android:id="@+id/swPanelStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="面板显示状态图标与通知图标"
+                    android:textColor="@color/ink"
+                    android:textSize="14sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/RowLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="应用通知图标（通知使用权）" />
+
+                        <TextView
+                            android:id="@+id/tvNotifyAccess"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="未授权 · 面板无法读取通知图标"
+                            android:textColor="@color/ink2"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnNotifyAccess"
+                        style="@style/PickerButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="去授权" />
+                </LinearLayout>
+
+                <Switch
                     android:id="@+id/swRecentsMove"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -638,7 +760,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="最近任务里点按应用会直接切到前台（它原来在哪块屏就在哪块屏显示）；开启此项后每行右侧会多出一个跨屏移动按钮，可把应用移到另一块屏。" />
+                    android:text="最近任务里点按应用会直接切到前台（它原来在哪块屏就在哪块屏显示）；每行右侧的 ✕ 可关闭该任务，标题栏「全部关闭」可一次关闭所有任务。开启此项后每行右侧会多出一个跨屏移动按钮，可把应用移到另一块屏。" />
 
                 <!-- target app -->
                 <LinearLayout
@@ -670,18 +792,34 @@
                             android:textSize="11.5sp" />
                     </LinearLayout>
 
-                    <com.google.android.material.button.MaterialButton
+                    <Button
                         android:id="@+id/btnPickApp"
                         style="@style/PickerButton"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="选择" />
                 </LinearLayout>
+
+                <!-- blackout standby / double tap to wake -->
+                <Button
+                    android:id="@+id/btnBlackout"
+                    style="@style/PickerButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="黑屏待机（双击屏幕亮屏）" />
+
+                <TextView
+                    style="@style/Hint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="点击后两块屏幕变黑进入待机，双击任意一块屏幕即可亮屏恢复。待机期间屏幕背光保持最低亮度常亮（不是真正息屏，仍会耗电）；按电源键可直接退出待机。也可以把「系统 · 黑屏待机」设为任意手势的动作来进入。" />
             </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
+        </FrameLayout>
 
         <!-- ===== Back key card ===== -->
-        <com.google.android.material.card.MaterialCardView
+        <FrameLayout
             style="@style/DuoCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content">
@@ -698,7 +836,7 @@
                     android:layout_height="wrap_content"
                     android:text="返回键手势" />
 
-                <com.google.android.material.materialswitch.MaterialSwitch
+                <Switch
                     android:id="@+id/swBack"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -738,7 +876,7 @@
                     android:layout_marginTop="2dp"
                     android:max="650" />
 
-                <com.google.android.material.materialswitch.MaterialSwitch
+                <Switch
                     android:id="@+id/swDoubleTap"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -785,10 +923,10 @@
                     android:layout_marginTop="6dp"
                     android:text="长按达到判定时长会立刻生效（不用等松手），把当前焦点屏上正在运行的应用整屏移到另一块屏。点按两次会把输入焦点切到另一块屏（上屏 ⇄ 下屏），目标屏会闪现蓝色发光边框和「焦点已切到下屏/上屏」提示。单次短按仍是普通返回：会先等待双击判定间隔（默认 300ms）再发出，以便区分双击。" />
             </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
+        </FrameLayout>
 
-        <!-- ===== Log card ===== -->
-        <com.google.android.material.card.MaterialCardView
+        <!-- ===== Edge & corner gesture card ===== -->
+        <FrameLayout
             style="@style/DuoCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -806,52 +944,43 @@
                     android:gravity="center_vertical"
                     android:orientation="horizontal">
 
-                    <TextView
-                        style="@style/SectionTitle"
+                    <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="运行日志" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnClearLog"
-                        style="@style/Widget.Material3.Button.TextButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:minHeight="0dp"
-                        android:minWidth="0dp"
-                        android:paddingStart="12dp"
-                        android:paddingEnd="12dp"
-                        android:text="清空"
-                        android:textSize="13sp" />
-                </LinearLayout>
-
-                <FrameLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="190dp"
-                    android:layout_marginTop="8dp"
-                    android:background="@drawable/bg_log">
-
-                    <ScrollView
-                        android:id="@+id/scrollLog"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:scrollbars="none">
+                        android:orientation="vertical">
 
                         <TextView
-                            android:id="@+id/tvLog"
-                            android:layout_width="match_parent"
+                            style="@style/SectionTitle"
+                            android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:fontFamily="monospace"
-                            android:lineSpacingExtra="3dp"
-                            android:padding="12dp"
-                            android:text="暂无日志"
-                            android:textColor="@color/logText"
-                            android:textIsSelectable="false"
-                            android:textSize="11sp" />
-                    </ScrollView>
-                </FrameLayout>
+                            android:text="边缘与角落手势" />
+
+                        <TextView
+                            android:id="@+id/tvEdgeSummary"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="已启用 0 / 6 · 默认关闭，点击「设置」开启"
+                            android:textColor="@color/ink2"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnEdgeSettings"
+                        style="@style/PickerButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="设置" />
+                </LinearLayout>
+
+                <TextView
+                    style="@style/Hint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="下屏左侧边缘中段向右内滑、右侧边缘中段向左内滑，以及左右边缘上方 / 下方靠近直角的位置（左上 / 左下 / 右上 / 右下角）向内滑，均可分别自定义「内滑」与「内滑并停顿」的动作（回桌面 / 返回 / 最近任务 / 切换屏幕焦点 / 切换到另一块屏 / 启动指定应用 / 按键映射 / 磁贴开关 / 系统开关与快捷选项）；边缘宽度、角落热区长度与提示条也可调整。手势过程用震动反馈（越过阈值短震、停顿双震、松手执行震动，可在上方开关并调节强度），不再显示圆环；动作触发后在下屏顶部显示简短提示。未配置或选择「原生动作」的手势会执行系统原生动作（上滑回桌面、停顿最近任务、边缘内滑返回）。默认全部关闭，不影响原有手势。开启任意区域后会通过 Shizuku 关闭下屏的系统边缘返回手势以避免冲突，上屏不受影响。" />
             </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
+        </FrameLayout>
     </LinearLayout>
 </ScrollView>

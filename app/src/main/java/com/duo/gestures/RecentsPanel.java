@@ -10,19 +10,23 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Full-screen overlay shown on the lower display listing recent app tasks.
  *  - Tap an app row  -> bring that app to the foreground (on the display where it currently lives).
  *  - Tap the optional chip on the right ("移到上屏 / 移到下屏") -> move the app to the other display.
- *  - Tap the dim area / BACK -> close.
+ *  - Tap the round ✕ chip -> close (remove) that task.
+ *  - Tap "全部关闭" in the header -> close every listed task.
+ *  - Tap the dim area / BACK -> close the panel (with a short scale/fade animation).
  */
 public class RecentsPanel extends FrameLayout {
 
@@ -31,26 +35,48 @@ public class RecentsPanel extends FrameLayout {
         void onForeground(Shell.RootTask task);
         /** Move the app to the other display (and bring it to the foreground there). */
         void onMove(Shell.RootTask task);
+        /** Close (remove) one task from recents; the panel stays open and refreshes afterwards. */
+        void onCloseTask(Shell.RootTask task);
+        /** Close every task currently listed; the panel stays open and refreshes afterwards. */
+        void onCloseAll();
+        /** Called after the close animation finished (or immediately for non-animated dismiss). */
         void onDismiss();
     }
 
     private final Listener listener;
     private final boolean showMove;
+    private final Context app;
+    private final View scrim;
+    private final LinearLayout card;
+    private final LinearLayout content;
+    private final TextView btnCloseAll;
+    private final int screenW;
+    private final int screenH;
+    private final int cardW;
+
+    private List<Shell.RootTask> tasks = new ArrayList<>();
+    private boolean dismissing;
+    private boolean opened;
 
     public RecentsPanel(Context wc, Context app, List<Shell.RootTask> tasks, boolean showMove, Listener l) {
         super(wc);
         this.listener = l;
         this.showMove = showMove;
+        this.app = app;
         setClickable(true);
         setFocusable(true);
-        setBackgroundColor(0xB80B1020);
-        setOnClickListener(v -> l.onDismiss());
 
-        int screenW = getResources().getDisplayMetrics().widthPixels;
-        int screenH = getResources().getDisplayMetrics().heightPixels;
-        int cardW = Math.min((int) (screenW * 0.68f), Util.dp(wc, 560));
+        screenW = getResources().getDisplayMetrics().widthPixels;
+        screenH = getResources().getDisplayMetrics().heightPixels;
+        cardW = Math.min((int) (screenW * 0.68f), Util.dp(wc, 560));
 
-        LinearLayout card = new LinearLayout(wc);
+        // Dim layer behind the card; tapping it closes the panel.
+        scrim = new View(wc);
+        scrim.setBackgroundColor(0xB80B1020);
+        scrim.setOnClickListener(v -> dismissAnimated());
+        addView(scrim, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        card = new LinearLayout(wc);
         card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable cardBg = new GradientDrawable();
         cardBg.setColor(0xF21A2033);
@@ -61,7 +87,7 @@ public class RecentsPanel extends FrameLayout {
         card.setPadding(padH, Util.dp(wc, 12), padH, Util.dp(wc, 14));
         card.setClickable(true); // consume clicks so they don't dismiss
 
-        // header
+        // header: title + "全部关闭" + "关闭"
         LinearLayout header = new LinearLayout(wc);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -73,65 +99,128 @@ public class RecentsPanel extends FrameLayout {
         title.getPaint().setFakeBoldText(true);
         header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+        btnCloseAll = new TextView(wc);
+        btnCloseAll.setText("全部关闭");
+        btnCloseAll.setTextColor(0xFFFFA3A3);
+        btnCloseAll.setTextSize(13.5f);
+        btnCloseAll.setSingleLine(true);
+        int bp = Util.dp(wc, 8);
+        btnCloseAll.setPadding(bp, bp, bp, bp);
+        btnCloseAll.setOnClickListener(v -> {
+            if (tasks.isEmpty()) return;
+            btnCloseAll.setEnabled(false);
+            btnCloseAll.setAlpha(0.4f);
+            l.onCloseAll();
+        });
+        header.addView(btnCloseAll);
+
         TextView close = new TextView(wc);
         close.setText("关闭");
         close.setTextColor(0xFF9DB8FF);
         close.setTextSize(14);
-        int cp = Util.dp(wc, 8);
-        close.setPadding(cp, cp, cp, cp);
-        close.setOnClickListener(v -> l.onDismiss());
+        close.setPadding(bp, bp, bp, bp);
+        close.setOnClickListener(v -> dismissAnimated());
         header.addView(close);
         card.addView(header);
 
         TextView sub = new TextView(wc);
         sub.setText(showMove
-                ? "点按应用切到前台，右侧按钮可把它移到另一块屏"
-                : "点按应用，切到前台显示");
+                ? "点按应用切到前台，右侧可移到另一块屏或关闭任务"
+                : "点按应用切到前台，右侧 ✕ 可关闭任务");
         sub.setTextColor(0xFF94A3B8);
         sub.setTextSize(12);
         sub.setPadding(0, Util.dp(wc, 2), 0, Util.dp(wc, 6));
         card.addView(sub);
 
-        if (tasks == null || tasks.isEmpty()) {
-            TextView empty = new TextView(wc);
-            empty.setText("没有可切换的应用");
-            empty.setTextColor(0xFF94A3B8);
-            empty.setTextSize(14);
-            empty.setGravity(Gravity.CENTER);
-            empty.setPadding(0, Util.dp(wc, 28), 0, Util.dp(wc, 28));
-            card.addView(empty);
+        content = new LinearLayout(wc);
+        content.setOrientation(LinearLayout.VERTICAL);
+        card.addView(content, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        addView(card, new LayoutParams(cardW, LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+        setTasks(tasks);
+    }
+
+    /** Replaces the task list (used on refresh after closing tasks). */
+    public void setTasks(List<Shell.RootTask> newTasks) {
+        tasks = newTasks == null ? new ArrayList<>() : new ArrayList<>(newTasks);
+        content.removeAllViews();
+
+        boolean empty = tasks.isEmpty();
+        btnCloseAll.setEnabled(!empty);
+        btnCloseAll.setAlpha(empty ? 0.35f : 1f);
+
+        if (empty) {
+            TextView tv = new TextView(app);
+            tv.setText("没有可切换的应用");
+            tv.setTextColor(0xFF94A3B8);
+            tv.setTextSize(14);
+            tv.setGravity(Gravity.CENTER);
+            tv.setPadding(0, Util.dp(app, 28), 0, Util.dp(app, 28));
+            content.addView(tv, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         } else {
             PackageManager pm = app.getPackageManager();
             int limit = Math.min(tasks.size(), 12);
 
-            LinearLayout list = new LinearLayout(wc);
+            LinearLayout list = new LinearLayout(app);
             list.setOrientation(LinearLayout.VERTICAL);
             for (int i = 0; i < limit; i++) {
                 final Shell.RootTask t = tasks.get(i);
-                list.addView(buildRow(wc, app, pm, t, l));
+                list.addView(buildRow(app, pm, t));
             }
 
             // Keep the card inside the screen: show at most N rows and scroll for the rest.
-            int maxCardPx = screenH - 2 * Util.dp(wc, 20);
-            int headerReserve = Util.dp(wc, 108); // header + subtitle + card paddings + list margins
-            int rowPx = Util.dp(wc, 64);          // row (icon 38 + padding 18) + top margin 8
+            int maxCardPx = screenH - 2 * Util.dp(app, 20);
+            int headerReserve = Util.dp(app, 108); // header + subtitle + card paddings + list margins
+            int rowPx = Util.dp(app, 64);          // row (icon 38 + padding 18) + top margin 8
             int maxVisibleRows = Math.max(3, (maxCardPx - headerReserve) / rowPx);
-            int listH = Math.min(limit, maxVisibleRows) * rowPx + Util.dp(wc, 4);
+            int listH = Math.min(limit, maxVisibleRows) * rowPx + Util.dp(app, 4);
 
-            ScrollView sv = new ScrollView(wc);
+            ScrollView sv = new ScrollView(app);
             sv.setVerticalScrollBarEnabled(true);
             sv.setFillViewport(false);
             sv.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
             sv.addView(list, new ScrollView.LayoutParams(
                     ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
-            card.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, listH));
+            content.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, listH));
         }
 
-        LayoutParams lp = new LayoutParams(cardW, LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-        addView(card, lp);
+        if (opened) {
+            // Refresh after closing a task: quick fade so the list swap does not feel abrupt.
+            content.setAlpha(0f);
+            content.animate().alpha(1f).setDuration(150).start();
+        }
     }
 
-    private View buildRow(Context wc, Context app, PackageManager pm, final Shell.RootTask t, final Listener l) {
+    /** Plays the open animation (call after the panel has been attached to the window manager). */
+    public void open() {
+        if (opened) return;
+        opened = true;
+        scrim.setAlpha(0f);
+        card.setAlpha(0f);
+        card.setScaleX(0.88f);
+        card.setScaleY(0.88f);
+        card.setTranslationY(Util.dp(app, 22));
+        DecelerateInterpolator dec = new DecelerateInterpolator();
+        scrim.animate().alpha(1f).setDuration(200).setInterpolator(dec).start();
+        card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                .setDuration(210).setInterpolator(dec).start();
+    }
+
+    /** Animated close; finishes by calling listener.onDismiss(). */
+    public void dismissAnimated() {
+        if (dismissing) return;
+        dismissing = true;
+        DecelerateInterpolator dec = new DecelerateInterpolator();
+        scrim.animate().alpha(0f).setDuration(140).setInterpolator(dec).start();
+        card.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).translationY(Util.dp(app, 12))
+                .setDuration(140).setInterpolator(dec)
+                .withEndAction(() -> listener.onDismiss()).start();
+    }
+
+    private View buildRow(Context wc, PackageManager pm, final Shell.RootTask t) {
         LinearLayout row = new LinearLayout(wc);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -178,8 +267,8 @@ public class RecentsPanel extends FrameLayout {
         row.addView(texts);
 
         // Whole row = bring to foreground. Children are not clickable, so taps on the icon / texts
-        // fall through to the row; the move chip below is clickable and consumes its own taps.
-        row.setOnClickListener(v -> l.onForeground(t));
+        // fall through to the row; the chips below are clickable and consume their own taps.
+        row.setOnClickListener(v -> listener.onForeground(t));
 
         // Optional cross-display move chip.
         if (showMove) {
@@ -198,9 +287,33 @@ public class RecentsPanel extends FrameLayout {
             chip.setStroke(Math.max(1, Util.dp(wc, 1)), 0x669DB8FF);
             move.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), chip, null));
             move.setClickable(true);
-            move.setOnClickListener(v -> l.onMove(t));
+            move.setOnClickListener(v -> listener.onMove(t));
             row.addView(move);
         }
+
+        // Round ✕ chip: close (remove) this task.
+        TextView kill = new TextView(wc);
+        kill.setText("✕");
+        kill.setTextColor(0xFFFFB4B4);
+        kill.setTextSize(13f);
+        kill.setSingleLine(true);
+        kill.setGravity(Gravity.CENTER);
+        int ksz = Util.dp(wc, 30);
+        GradientDrawable killBg = new GradientDrawable();
+        killBg.setShape(GradientDrawable.OVAL);
+        killBg.setColor(0x1FF87171);
+        killBg.setStroke(Math.max(1, Util.dp(wc, 1)), 0x66F87171);
+        kill.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), killBg, null));
+        kill.setClickable(true);
+        kill.setContentDescription("关闭任务");
+        kill.setOnClickListener(v -> {
+            row.setEnabled(false);
+            row.animate().alpha(0.35f).setDuration(120).start();
+            listener.onCloseTask(t);
+        });
+        LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(ksz, ksz);
+        klp.setMarginStart(Util.dp(wc, 6));
+        row.addView(kill, klp);
 
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -212,7 +325,7 @@ public class RecentsPanel extends FrameLayout {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-            if (event.getAction() == KeyEvent.ACTION_UP) listener.onDismiss();
+            if (event.getAction() == KeyEvent.ACTION_UP) dismissAnimated();
             return true;
         }
         return super.dispatchKeyEvent(event);

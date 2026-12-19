@@ -1,21 +1,33 @@
 package com.duo.gestures;
 
 import android.accessibilityservice.AccessibilityService;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.provider.Settings;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -24,7 +36,7 @@ import java.util.List;
 /**
  * Accessibility service that
  *  1) attaches a bottom gesture strip and a top pull-down strip on the LOWER display,
- *  2) shows a self-drawn pull-down panel (quick settings + notifications) on the lower display,
+ *  2) shows a self-drawn pull-down panel with app shortcuts on the lower display,
  *  3) turns a long press of the physical BACK key into "move current app to the other display",
  *  4) turns a double tap of the physical BACK key into "switch the focused display" with a visual cue.
  */
@@ -39,21 +51,53 @@ public class GestureService extends AccessibilityService {
 
     private WindowManager padWm;
     private GesturePadView padView;
+    private WindowManager.LayoutParams padLp;
+    private boolean padTouchEnabled = true;
+    /** Height of the lower display in px, used to map pad-local tap coordinates back to the screen. */
+    private int padScreenH;
+    /** Uptime of the last tap replayed to the app below, used to ignore our own injected events. */
+    private long lastPadTapForwardAt;
     private WindowManager topWm;
     private TopPullView topPullView;
+    private final List<WindowManager> edgeWms = new ArrayList<>();
+    private final List<View> edgeViews = new ArrayList<>();
     private String appliedPadKey = "init";
+    /** Last value written to Settings.Global.second_disable_back_gesture ("1"/"0"), null if unknown. */
+    private String secondBackApplied = null;
+    private final ShizukuExec.Listener shizukuListener = () -> main.post(() -> ensureSecondBackSetting(true));
 
     private WindowManager recentsWm;
     private RecentsPanel recentsPanel;
 
     private WindowManager shadeWm;
     private ShadePanel shadePanel;
+    private WindowManager.LayoutParams shadeLp;
+    /** Detached panel kept for instant re-attach so the follow-finger drag never waits for layout. */
+    private ShadePanel cachedShade;
+    private String cachedShadeKey = "";
+    private boolean shadeDragActive;
+    private float shadeDragP;
+
+
+    // Active gesture state (bottom pad or an edge / corner strip): haptic feedback replaces the
+    // old ring overlay, and the swipe / hold actions are kept here until the gesture resolves.
+    private boolean gestureActive;
+    private boolean gestureCrossed;
+    private String gestureSwipeAction = Prefs.ACT_NONE;
+    private String gestureHoldAction = Prefs.ACT_NONE;
+    private Vibrator vibrator;
 
     private WindowManager focusWm;
     private FocusEffectView focusView;
     private final Runnable focusCleanupRunnable = () -> hideFocusEffect();
 
     private final List<Runnable> flashCleanups = new ArrayList<>();
+
+    // Blackout standby: full-black overlays on both displays; a double tap on either screen wakes them.
+    private final List<View> blackoutViews = new ArrayList<>();
+    private final List<WindowManager> blackoutWms = new ArrayList<>();
+    private boolean blackoutActive;
+    private BroadcastReceiver blackoutReceiver;
 
     // Physical BACK key tracking.
     //  - Long press: fires as soon as the key has been held for backLongMs (no need to wait for release).
@@ -64,13 +108,33 @@ public class GestureService extends AccessibilityService {
     private boolean singlePending = false;
     private boolean doubleCandidate = false;
 
+    // Custom hotkeys that open / close the pull-down panel (short press, long press, double press).
+    /** Set while the settings screen is capturing a new hotkey: do not eat the pressed key. */
+    public static volatile boolean capturingConsoleKey;
+    private final java.util.Map<Integer, ConsoleKeyState> consoleStates = new java.util.HashMap<>();
+    private String consoleConfigKey = "init";
+
+    private static final class ConsoleKeyState {
+        final int code;
+        int mode;
+        long downTime = -1;
+        boolean longFired;
+        boolean pendingSingle;
+        Runnable longRunnable;
+        Runnable singleRunnable;
+
+        ConsoleKeyState(int code, int mode) {
+            this.code = code;
+            this.mode = mode;
+        }
+    }
+
     private final Runnable backHoldRunnable = new Runnable() {
         @Override public void run() {
             if (backDownTime < 0 || backFired) return;
             Prefs p = new Prefs(GestureService.this);
             if (!p.masterEnabled() || !p.backToggleEnabled()) return;
             backFired = true;
-            LogBus.add("返回键长按 " + p.backLongMs() + "ms：切换当前应用所在屏幕");
             Bg.post(GestureService.this::onBackLongPress);
         }
     };
@@ -83,13 +147,11 @@ public class GestureService extends AccessibilityService {
         }
     };
 
-    private final Runnable notifListener = () -> main.post(() -> {
-        if (shadePanel != null) shadePanel.refreshNotifs();
-    });
-
     private final Runnable reloadRunnable = new Runnable() {
         @Override public void run() { attachLowerPad(); }
     };
+
+    private final Runnable secondBackReapplyRunnable = () -> ensureSecondBackSetting(true);
 
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int displayId) { schedulePadReload(); }
@@ -100,6 +162,7 @@ public class GestureService extends AccessibilityService {
                 Bg.main(() -> {
                     hideRecents();
                     hideShade();
+                    cancelGesture();
                 });
             }
             if (displayId == Prefs.UPPER_DISPLAY || displayId == Prefs.LOWER_DISPLAY) {
@@ -108,7 +171,10 @@ public class GestureService extends AccessibilityService {
         }
 
         @Override public void onDisplayChanged(int displayId) {
-            if (displayId == Prefs.LOWER_DISPLAY) schedulePadReload();
+            if (displayId == Prefs.LOWER_DISPLAY) {
+                schedulePadReload();
+                scheduleSecondBackReapply();
+            }
         }
     };
 
@@ -117,14 +183,13 @@ public class GestureService extends AccessibilityService {
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
-        LogBus.init(this);
         instance = this;
+        vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+        ShizukuExec.addListener(shizukuListener);
         displayManager = getSystemService(DisplayManager.class);
         if (displayManager != null) {
             try { displayManager.registerDisplayListener(displayListener, main); } catch (Throwable ignored) { }
         }
-        LogBus.add("无障碍服务已连接");
-        NotificationCollector.addListener(notifListener);
         attachLowerPad();
     }
 
@@ -138,6 +203,12 @@ public class GestureService extends AccessibilityService {
     }
 
     @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        scheduleSecondBackReapply();
+    }
+
+    @Override
     public void onDestroy() {
         cleanup();
         if (instance == this) instance = null;
@@ -148,16 +219,23 @@ public class GestureService extends AccessibilityService {
         if (displayManager != null) {
             try { displayManager.unregisterDisplayListener(displayListener); } catch (Throwable ignored) { }
         }
+        ShizukuExec.removeListener(shizukuListener);
+        restoreSecondBackGesture();
         main.removeCallbacksAndMessages(null);
         backDownTime = -1;
         backFired = false;
         singlePending = false;
         doubleCandidate = false;
-        NotificationCollector.removeListener(notifListener);
         removePad();
         hideRecents();
         hideShade();
+        cancelGesture();
+        for (ConsoleKeyState s : consoleStates.values()) clearConsoleState(s);
+        consoleStates.clear();
+        consoleConfigKey = "init";
+        cachedShade = null;
         hideFocusEffect();
+        exitBlackout();
         for (Runnable r : new ArrayList<>(flashCleanups)) {
             try { r.run(); } catch (Throwable ignored) { }
         }
@@ -188,24 +266,23 @@ public class GestureService extends AccessibilityService {
     private void attachLowerPad() {
         if (instance != this) return;
         Prefs p = new Prefs(this);
+        syncConsoleKeys(p);
         boolean want = p.masterEnabled() && p.lowerEnabled();
         Display d = displayManager != null ? displayManager.getDisplay(Prefs.LOWER_DISPLAY) : null;
         String key = want + "|" + p.gestureHeightDp() + "|" + p.holdDelayMs() + "|" + p.showPill()
                 + "|" + p.swipeAction() + "|" + p.holdAction()
                 + "|" + p.shadeEnabled() + "|" + p.showTopPill()
+                + "|" + p.edgeConfigKey()
                 + "|" + (d != null ? d.getRotation() : -1) + "|" + overlayViaWindowContext;
         if (key.equals(appliedPadKey)) return;
         appliedPadKey = key;
 
         removePad();
         if (!want) {
-            LogBus.add("下屏手势条：已停止");
+            ensureSecondBackSetting(false);
             return;
         }
-        if (d == null) {
-            LogBus.add("下屏手势条：未找到下屏（display " + Prefs.LOWER_DISPLAY + "）");
-            return;
-        }
+        if (d == null) return;
 
         try {
             attachPadOn(d, p, overlayViaWindowContext);
@@ -215,10 +292,8 @@ public class GestureService extends AccessibilityService {
                     attachPadOn(d, p, false);
                     overlayViaWindowContext = false;
                 } catch (Throwable t2) {
-                    LogBus.add("下屏手势条挂载失败：" + shortErr(t1) + " / " + shortErr(t2));
+                    // keep the previous working mode; nothing else we can do here
                 }
-            } else {
-                LogBus.add("下屏手势条挂载失败：" + shortErr(t1));
             }
         }
     }
@@ -228,13 +303,57 @@ public class GestureService extends AccessibilityService {
         WindowManager wm = wc.getSystemService(WindowManager.class);
         if (wm == null) throw new IllegalStateException("WindowManager unavailable");
 
+        DisplayMetrics dm = new DisplayMetrics();
+        d.getRealMetrics(dm);
+        int screenW = dm.widthPixels;
+        int screenH = dm.heightPixels;
+        int edgePx = Math.max(1, Util.dp(wc, p.edgeWidthDp()));
+        // Upper / lower edge segments (the corner-adjacent parts along the left / right edge).
+        int cornerLen = Math.max(1, Math.min(Util.dp(wc, p.cornerLengthDp()), screenH * 2 / 5));
+
+        boolean zLeft = zoneActive(p, Prefs.ZONE_LEFT);
+        boolean zRight = zoneActive(p, Prefs.ZONE_RIGHT);
+        boolean zTl = zoneActive(p, Prefs.ZONE_TL);
+        boolean zBl = zoneActive(p, Prefs.ZONE_BL);
+        boolean zTr = zoneActive(p, Prefs.ZONE_TR);
+        boolean zBr = zoneActive(p, Prefs.ZONE_BR);
+
+        // Bottom gesture strip: keep clear of the lower edge hot zones.
         GesturePadView pad = new GesturePadView(wc, p.showPill(), p.holdDelayMs(), new GesturePadView.Callback() {
-            @Override public void onSwipeUp() { onPadGesture(false); }
-            @Override public void onSwipeUpHold() { onPadGesture(true); }
+            @Override public void onDragStart() {
+                Prefs cur = new Prefs(GestureService.this);
+                beginGesture(false, cur.swipeAction(), cur.holdAction());
+            }
+
+            @Override public void onDragMove(float progress, float x, float y, boolean crossed) {
+                updateGesture(crossed);
+            }
+
+            @Override public void onHoldProgress(float holdProgress) {
+            }
+
+            @Override public void onHoldFire() {
+                onGestureHoldFire();
+            }
+
+            @Override public void onDragEnd(boolean crossed, boolean holdFired) {
+                endGesture(crossed, holdFired);
+            }
+
+            @Override public void onDragCancel() {
+                cancelGesture();
+            }
+
+            @Override public void onTap(float x, float y) {
+                forwardPadTap(x, y);
+            }
         });
 
+        int padLeft = zBl ? edgePx : 0;
+        int padRight = zBr ? edgePx : 0;
+        int padW = Math.max(1, screenW - padLeft - padRight);
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
+                padW,
                 Util.dp(wc, p.gestureHeightDp()),
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -242,18 +361,33 @@ public class GestureService extends AccessibilityService {
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.BOTTOM | Gravity.START;
+        lp.x = padLeft;
         lp.setTitle("DuoGesturePad");
         wm.addView(pad, lp);
 
         padWm = wm;
         padView = pad;
+        padLp = lp;
+        padScreenH = screenH;
+        padTouchEnabled = true;
 
         // Top pull-down strip for the lower pull-down panel (same overlay window manager).
         if (p.shadeEnabled()) {
             try {
-                TopPullView pull = new TopPullView(wc, p.showTopPill(), this::onTopPull);
+                TopPullView pull = new TopPullView(wc, p.showTopPill(), new TopPullView.Callback() {
+                    @Override public void onPullMove(float dy, float x) {
+                        onTopPullMove(dy, x);
+                    }
+
+                    @Override public void onPullRelease(float dy, float x, boolean cancelled) {
+                        onTopPullRelease(dy, x, cancelled);
+                    }
+                });
+                int topLeft = zTl ? edgePx : 0;
+                int topRight = zTr ? edgePx : 0;
+                int topW = Math.max(1, screenW - topLeft - topRight);
                 WindowManager.LayoutParams tlp = new WindowManager.LayoutParams(
-                        WindowManager.LayoutParams.MATCH_PARENT,
+                        topW,
                         Util.dp(wc, 24),
                         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -261,19 +395,166 @@ public class GestureService extends AccessibilityService {
                                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                         PixelFormat.TRANSLUCENT);
                 tlp.gravity = Gravity.TOP | Gravity.START;
+                tlp.x = topLeft;
                 tlp.setTitle("DuoTopPull");
                 wm.addView(pull, tlp);
                 topWm = wm;
                 topPullView = pull;
-            } catch (Throwable t) {
-                LogBus.add("顶部下拉条挂载失败：" + shortErr(t));
+            } catch (Throwable ignored) {
             }
         }
 
-        LogBus.add("下屏手势条已挂载（" + (viaWindowContext ? "窗口上下文" : "显示上下文") + "，高度 "
-                + p.gestureHeightDp() + "dp，上滑=" + Prefs.labelOf(p.swipeAction())
-                + "，上滑停顿=" + Prefs.labelOf(p.holdAction())
-                + "，顶部下拉菜单=" + (p.shadeEnabled() ? "开" : "关") + "）");
+        // Edge hot zones: thin strips hugging the left / right edge. The upper and lower parts near
+        // the right-angle corners (TL / BL / TR / BR) are strips along the edge, and the middle
+        // segment (LEFT / RIGHT) fills the space between whichever corner segments are active.
+        int edgeTop = zTl ? cornerLen : 0;
+        int edgeBottom = zBl ? cornerLen : 0;
+        int edgeH = Math.max(1, screenH - edgeTop - edgeBottom);
+        if (zLeft) {
+            addEdgeSegment(wc, wm, p, Prefs.ZONE_LEFT,
+                    0, edgeTop, edgePx, edgeH);
+        }
+        if (zRight) {
+            addEdgeSegment(wc, wm, p, Prefs.ZONE_RIGHT,
+                    screenW - edgePx, edgeTop, edgePx, edgeH);
+        }
+        if (zTl) addEdgeSegment(wc, wm, p, Prefs.ZONE_TL, 0, 0, edgePx, cornerLen);
+        if (zBl) addEdgeSegment(wc, wm, p, Prefs.ZONE_BL, 0, screenH - cornerLen, edgePx, cornerLen);
+        if (zTr) addEdgeSegment(wc, wm, p, Prefs.ZONE_TR, screenW - edgePx, 0, edgePx, cornerLen);
+        if (zBr) addEdgeSegment(wc, wm, p, Prefs.ZONE_BR, screenW - edgePx, screenH - cornerLen, edgePx, cornerLen);
+
+        // Edge / corner zones overlap the system edge-back gesture area on the lower display:
+        // turn that system gesture off for the secondary display only (upper stays native).
+        ensureSecondBackSetting(true);
+
+        // Warm up the cached panel off the gesture path so the very first pull-down already follows the finger.
+        Bg.post(this::prebuildShade);
+    }
+
+    /**
+     * SystemUI reads Settings.Global "second_disable_back_gesture" to decide whether the secondary
+     * display should intercept left/right edge swipes as the system back gesture. Disabling it only
+     * while at least one edge / corner zone is active lets our overlay receive those touches
+     * without affecting the upper display.
+     */
+    /**
+     * Re-applies the flag shortly after a configuration change (dark mode, rotation, display
+     * change, ...) because SystemUI may rebuild its navigation bar / edge-back handler and only
+     * picks the flag up again when the setting value changes.
+     */
+    public static void scheduleSecondBackReapply() {
+        final GestureService s = instance;
+        if (s == null) return;
+        s.main.removeCallbacks(s.secondBackReapplyRunnable);
+        s.main.postDelayed(s.secondBackReapplyRunnable, 700);
+        s.main.postDelayed(s.secondBackReapplyRunnable, 1800);
+    }
+
+    private void ensureSecondBackSetting(boolean force) {
+        final Prefs p = new Prefs(this);
+        final boolean want = p.masterEnabled() && p.lowerEnabled() && p.edgeEnabledCount() > 0;
+        final String wantStr = want ? "1" : "0";
+        if (!force && wantStr.equals(secondBackApplied)) return;
+        if (!want && "0".equals(secondBackApplied)) return;
+        secondBackApplied = wantStr;
+        Bg.post(() -> {
+            if (!ShizukuExec.hasPermission()) {
+                main.post(() -> secondBackApplied = null);
+                return;
+            }
+            final String cmd;
+            if (want) {
+                // SystemUI reacts to value changes; bouncing 0 -> 1 makes sure its edge-back
+                // handler picks the flag up again after SystemUI / navigation bar re-creation.
+                cmd = "settings put global second_disable_back_gesture 0; sleep 0.1; "
+                        + "settings put global second_disable_back_gesture 1";
+            } else {
+                cmd = "settings put global second_disable_back_gesture 0";
+            }
+            ShizukuExec.Result r = ShizukuExec.exec(cmd, 6000);
+            if (r.code != 0) main.post(() -> secondBackApplied = null);
+        });
+    }
+
+    private void restoreSecondBackGesture() {
+        if (!"1".equals(secondBackApplied)) return;
+        secondBackApplied = "0";
+        Bg.post(() -> {
+            if (ShizukuExec.hasPermission()) {
+                ShizukuExec.exec("settings put global second_disable_back_gesture 0", 5000);
+            }
+        });
+    }
+
+    /** Every enabled zone gets a window: unconfigured slots fall back to the native Back action. */
+    private static boolean zoneActive(Prefs p, int zone) {
+        return p.edgeEnabled(zone);
+    }
+
+    private void addEdgeSegment(Context wc, WindowManager wm, Prefs p, final int zone,
+                                final int x, final int y, int width, int height) {
+        try {
+            EdgeGestureView v = new EdgeGestureView(wc, zone, p.showEdgePill(), p.holdDelayMs(),
+                    new GesturePadView.Callback() {
+                        @Override public void onDragStart() {
+                            Prefs cur = new Prefs(GestureService.this);
+                            beginGesture(true, cur.edgeSwipeAction(zone), cur.edgeHoldAction(zone));
+                        }
+
+                        @Override public void onDragMove(float progress, float fx, float fy, boolean crossed) {
+                            updateGesture(crossed);
+                        }
+
+                        @Override public void onHoldProgress(float holdProgress) {
+                        }
+
+                        @Override public void onHoldFire() {
+                            onGestureHoldFire();
+                        }
+
+                        @Override public void onDragEnd(boolean crossed, boolean holdFired) {
+                            endGesture(crossed, holdFired);
+                        }
+
+                        @Override public void onDragCancel() {
+                            cancelGesture();
+                        }
+
+                        @Override public void onTap(float fx, float fy) {
+                            // Edge strips keep their old behaviour: a tap there is simply ignored.
+                        }
+                    });
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    width,
+                    height,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.x = x;
+            lp.y = y;
+            lp.setTitle("DuoEdgeZone" + zone);
+            wm.addView(v, lp);
+            edgeWms.add(wm);
+            edgeViews.add(v);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Builds and keeps a detached panel ready so attaching it during a drag costs almost nothing. */
+    private void prebuildShade() {
+        if (shadePanel != null || cachedShade != null) return;
+        Prefs p = new Prefs(this);
+        if (!p.masterEnabled() || !p.shadeEnabled()) return;
+        Display d = displayManager != null ? displayManager.getDisplay(Prefs.LOWER_DISPLAY) : null;
+        if (d == null) return;
+        try {
+            Context wc = overlayContext(d, overlayViaWindowContext);
+            cachedShade = buildShadePanel(wc);
+            cachedShadeKey = shadeConfigKey();
+        } catch (Throwable ignored) { }
     }
 
     private void removePad() {
@@ -282,41 +563,175 @@ public class GestureService extends AccessibilityService {
         }
         padView = null;
         padWm = null;
+        padLp = null;
+        padTouchEnabled = true;
+        padScreenH = 0;
         if (topPullView != null && topWm != null) {
             try { topWm.removeViewImmediate(topPullView); } catch (Throwable ignored) { }
         }
         topPullView = null;
         topWm = null;
+        for (int i = 0; i < edgeViews.size(); i++) {
+            View v = edgeViews.get(i);
+            WindowManager w = i < edgeWms.size() ? edgeWms.get(i) : null;
+            if (v != null && w != null) {
+                try { w.removeViewImmediate(v); } catch (Throwable ignored) { }
+            }
+        }
+        edgeViews.clear();
+        edgeWms.clear();
     }
 
     // ------------------------------------------------------------------ gestures -> actions
 
-    void onPadGesture(boolean hold) {
-        final Prefs p = new Prefs(this);
-        final String action = hold ? p.holdAction() : p.swipeAction();
-        Bg.post(() -> performAction(action, Prefs.LOWER_DISPLAY));
+    /**
+     * Starts tracking one gesture (bottom strip or an edge / corner strip).
+     * Slots that are not configured (ACT_NONE) resolve to the native action of that gesture.
+     */
+    private void beginGesture(boolean edge, String swipeAction, String holdAction) {
+        gestureActive = true;
+        gestureCrossed = false;
+        gestureSwipeAction = Prefs.resolveAction(edge, false, swipeAction);
+        gestureHoldAction = Prefs.resolveAction(edge, true, holdAction);
     }
 
-    /** Diagnostic only. */
-    void debugPadGesture(boolean hold) {
-        onPadGesture(hold);
+    /** Called on every drag update; gives a short tick when the finger first crosses the threshold. */
+    private void updateGesture(boolean crossed) {
+        if (!gestureActive) return;
+        if (crossed && !gestureCrossed) hapticTick();
+        gestureCrossed = crossed;
     }
 
-    /** Diagnostic only. */
-    void debugShowRecents() {
-        main.post(this::showRecents);
+    private void onGestureHoldFire() {
+        if (!gestureActive) return;
+        gestureActive = false;
+        final String action = gestureHoldAction;
+        if (action != null && !Prefs.ACT_NONE.equals(action)) {
+            hapticHold();
+            Bg.post(() -> performAction(action, Prefs.LOWER_DISPLAY));
+        }
     }
 
-    /** Diagnostic only. */
-    void debugShowShade() {
-        main.post(this::showShade);
+    private void endGesture(boolean crossed, boolean holdFired) {
+        if (!gestureActive) return;
+        gestureActive = false;
+        final String action = gestureSwipeAction;
+        if (crossed && !holdFired && action != null && !Prefs.ACT_NONE.equals(action)) {
+            hapticRelease();
+            Bg.post(() -> performAction(action, Prefs.LOWER_DISPLAY));
+        }
     }
 
-    // ------------------------------------------------------------------ lower pull-down panel (quick settings + notifications)
+    private void cancelGesture() {
+        gestureActive = false;
+        gestureCrossed = false;
+    }
 
-    void onTopPull() {
-        LogBus.add("下屏：顶部下滑");
-        main.post(this::showShade);
+    // ------------------------------------------------------------------ haptic feedback
+
+    private void hapticTick() {
+        vibrateOneShot(22, 180);
+    }
+
+    private void hapticRelease() {
+        vibrateOneShot(38, 255);
+    }
+
+    private void hapticHold() {
+        if (vibrator == null || !vibrator.hasVibrator()) return;
+        Prefs p = new Prefs(this);
+        if (!p.vibrateEnabled()) return;
+        int strength = p.vibrateStrength();
+        int amp = Math.max(1, Math.min(255, 255 * strength / 100));
+        long on = Math.max(10, 45 * (60 + strength * 40 / 100) / 100);
+        long gap = Math.max(20, 55 * (60 + strength * 40 / 100) / 100);
+        try {
+            vibrator.vibrate(VibrationEffect.createWaveform(
+                    new long[]{0, on, gap, on}, new int[]{0, amp, 0, amp}, -1));
+        } catch (Throwable ignored) { }
+    }
+
+    private void vibrateOneShot(int ms, int baseAmplitude) {
+        if (vibrator == null || !vibrator.hasVibrator()) return;
+        Prefs p = new Prefs(this);
+        if (!p.vibrateEnabled()) return;
+        int strength = p.vibrateStrength();
+        int dur = Math.max(8, ms * (60 + strength * 40 / 100) / 100);
+        int amp = Math.max(1, Math.min(255, baseAmplitude * strength / 100));
+        try {
+            // Pass the explicit amplitude even when hasAmplitudeControl() reports false:
+            // some vibrators (including this handheld) still honour effect amplitudes.
+            vibrator.vibrate(VibrationEffect.createOneShot(dur, amp));
+        } catch (Throwable ignored) { }
+    }
+
+    // ------------------------------------------------------------------ lower pull-down panel (app shortcuts)
+
+    /** Follow-finger drag: the panel is attached as soon as the finger starts moving. */
+    private void onTopPullMove(float dy, float x) {
+        if (!shadeDragActive) {
+            shadeDragActive = true;
+            if (shadePanel != null) {
+                shadeDragActive = false;
+                return;
+            }
+        }
+        // Bottom edge of the whole sheet follows the finger (slightly accelerated so a 3/4
+        // screen drag fully opens it), instead of a short flick revealing a rounded bubble.
+        float openDist = Math.max(1f, shadeHeight() * 0.75f);
+        float p = Math.max(0f, Math.min(1f, dy / openDist));
+        shadeDragP = p;
+        if (shadePanel == null) {
+            if (p <= 0.005f) return;
+            attachShade(p, x);
+        } else {
+            shadePanel.applyReveal(p, x);
+        }
+    }
+
+    private void onTopPullRelease(float dy, float x, boolean cancelled) {
+        if (!shadeDragActive) return;
+        shadeDragActive = false;
+        if (shadePanel == null) return;
+        boolean open = !cancelled && shadeDragP >= 0.25f;
+        animateShade(open ? 1f : 0f, x, open);
+    }
+
+    private void animateShade(float target, final float anchorX, final boolean open) {
+        final ShadePanel panel = shadePanel;
+        if (panel == null) return;
+        final float from = shadeDragP;
+        if (open && from >= 0.999f) {
+            panel.applyReveal(1f, anchorX);
+            enableShadeTouch();
+            return;
+        }
+        ValueAnimator va = ValueAnimator.ofFloat(from, target);
+        va.setDuration(open ? 190 : 150);
+        va.setInterpolator(new DecelerateInterpolator());
+        va.addUpdateListener(a -> {
+            if (shadePanel == panel) panel.applyReveal((Float) a.getAnimatedValue(), anchorX);
+        });
+        va.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (shadePanel != panel) return;
+                if (open) {
+                    panel.applyReveal(1f, anchorX);
+                    enableShadeTouch();
+                } else {
+                    hideShade();
+                }
+            }
+        });
+        va.start();
+    }
+
+    /** Makes the fully-open panel touchable; while dragging it stays pass-through so the drag stream is not cancelled. */
+    private void enableShadeTouch() {
+        if (shadePanel == null || shadeWm == null || shadeLp == null) return;
+        if ((shadeLp.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0) return;
+        shadeLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        try { shadeWm.updateViewLayout(shadePanel, shadeLp); } catch (Throwable ignored) { }
     }
 
     void showShade() {
@@ -325,176 +740,505 @@ public class GestureService extends AccessibilityService {
             return;
         }
         if (recentsPanel != null) hideRecents();
-        Bg.post(() -> {
-            final Shell.QuickState qs = Shell.getQuickState();
-            Bg.main(() -> buildShade(qs));
+        attachShade(1f, shadeWidth() / 2f);
+    }
+
+    private int shadeWidth() {
+        Display d = displayManager != null ? displayManager.getDisplay(Prefs.LOWER_DISPLAY) : null;
+        if (d != null) {
+            DisplayMetrics dm = new DisplayMetrics();
+            d.getRealMetrics(dm);
+            return dm.widthPixels;
+        }
+        return getResources().getDisplayMetrics().widthPixels;
+    }
+
+    private int shadeHeight() {
+        Display d = displayManager != null ? displayManager.getDisplay(Prefs.LOWER_DISPLAY) : null;
+        if (d != null) {
+            DisplayMetrics dm = new DisplayMetrics();
+            d.getRealMetrics(dm);
+            return dm.heightPixels;
+        }
+        return getResources().getDisplayMetrics().heightPixels;
+    }
+
+    /** Signature of the user-configurable panel content; a mismatch rebuilds the cached panel. */
+    private String shadeConfigKey() {
+        Prefs p = new Prefs(this);
+        return p.shortcuts() + "|" + p.panelStatusEnabled() + "|" + p.category()
+                + "|" + p.sortMode() + "|" + p.customOrder() + "|" + p.appStatsKey()
+                + "|" + p.dualScreenKey();
+    }
+
+    /** Called by the notification listener when the active notification set changes. */
+    static void onNotificationIconsChanged() {
+        final GestureService s = instance;
+        if (s == null) return;
+        s.main.post(() -> {
+            if (s.shadePanel != null) s.shadePanel.refreshNotifications();
         });
     }
 
-    private void buildShade(Shell.QuickState qs) {
-        if (instance != this || shadePanel != null) return;
-        Display d = displayManager != null ? displayManager.getDisplay(Prefs.LOWER_DISPLAY) : null;
-        if (d == null) {
-            LogBus.add("下拉菜单：未找到下屏");
-            return;
+    /**
+     * A tap that lands on the always-on bottom strip belongs to the app underneath: the strip only
+     * exists to recognise upward swipes, so replay the tap through the shell on the same display.
+     */
+    private void forwardPadTap(float vx, float vy) {
+        if (padView == null || padLp == null || padScreenH <= 0) return;
+        if (shadePanel != null) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastPadTapForwardAt < 700) return;   // guard against replaying our own injection
+        Prefs p = new Prefs(this);
+        if (!p.masterEnabled() || !p.lowerEnabled()) return;
+        if (!ShizukuExec.hasPermission()) return;
+        if (padView.getHeight() <= 0) return;
+        final int sx = Math.round(padLp.x + vx);
+        final int sy = Math.round(padScreenH - padView.getHeight() + vy);
+        if (sx < 0 || sy < 0) return;
+        lastPadTapForwardAt = now;
+        // The injected tap must not land on this very window: drop touchability until it has been
+        // delivered to the app below, then restore it.
+        setPadTouchEnabled(false);
+        Bg.post(() -> ShizukuExec.exec("input -d " + Prefs.LOWER_DISPLAY + " tap " + sx + " " + sy, 4000));
+        main.postDelayed(() -> {
+            if (shadePanel == null) setPadTouchEnabled(true);
+        }, 420);
+    }
+
+    /**
+     * While the pull-down panel is on screen its own bottom-swipe handling retracts the panel,
+     * so the always-on gesture strip must stop eating touches there (it would steal taps on the
+     * "上屏启动 / 下屏启动" bar and on the bottom rows of the app grid).
+     */
+    private void setPadTouchEnabled(boolean enabled) {
+        if (padTouchEnabled == enabled) return;
+        padTouchEnabled = enabled;
+        if (padView == null || padWm == null || padLp == null) return;
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        if (!enabled) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        padLp.flags = flags;
+        try { padWm.updateViewLayout(padView, padLp); } catch (Throwable ignored) { }
+    }
+
+    /** Attaches the cached panel (or builds one) and positions it at reveal progress p around x. */
+    private boolean attachShade(float p, float x) {
+        setPadTouchEnabled(false);
+        if (shadePanel != null) {
+            shadePanel.applyReveal(p, x);
+            return true;
         }
+        Display d = displayManager != null ? displayManager.getDisplay(Prefs.LOWER_DISPLAY) : null;
+        if (d == null) return false;
         try {
             Context wc = overlayContext(d, overlayViaWindowContext);
             WindowManager wm = wc.getSystemService(WindowManager.class);
             if (wm == null) throw new IllegalStateException("WindowManager unavailable");
 
-            ShadePanel panel = new ShadePanel(wc, this, qs, new ShadePanel.Listener() {
-                @Override public void onDismiss() {
-                    hideShade();
-                }
-
-                @Override public void onToggleTile(final String id, final boolean turnOn) {
-                    LogBus.add("下拉菜单：" + Shell.tileLabel(id) + " → " + (turnOn ? "开" : "关"));
-                    Bg.post(() -> {
-                        boolean ok = Shell.setQuickTile(id, turnOn);
-                        if (!ok) LogBus.add("下拉菜单：" + Shell.tileLabel(id) + " 切换失败");
-                        final Shell.QuickState s = Shell.getQuickState();
-                        Bg.main(() -> {
-                            if (shadePanel != null) shadePanel.setQuickState(s);
-                        });
-                    });
-                }
-
-                @Override public void onSetBrightness(final int value) {
-                    LogBus.add("下拉菜单：亮度 → " + Math.round(value * 100f / 255f) + "%");
-                    Bg.post(() -> {
-                        boolean ok = Shell.setBrightness(value);
-                        if (!ok) LogBus.add("下拉菜单：亮度设置失败");
-                    });
-                }
-
-                @Override public void onOpenNotification(final NotificationCollector.Notif n) {
-                    hideShade();
-                    Bg.post(() -> openNotificationOnLower(n));
-                }
-
-                @Override public void onDismissNotification(final NotificationCollector.Notif n) {
-                    NotificationCollector.cancel(n.key);
-                    LogBus.add("下拉菜单：清除通知「" + n.title + "」");
-                    main.post(() -> {
-                        if (shadePanel != null) shadePanel.refreshNotifs();
-                    });
-                }
-
-                @Override public void onClearNotifications() {
-                    int c = NotificationCollector.cancelAll();
-                    LogBus.add("下拉菜单：清除全部通知（" + c + " 条）");
-                    main.post(() -> {
-                        if (shadePanel != null) shadePanel.refreshNotifs();
-                    });
-                }
-
-                @Override public void onRequestNotifAccess() {
-                    LogBus.add("下拉菜单：正在开启通知读取权限…");
-                    Bg.post(() -> {
-                        boolean ok = ShizukuExec.hasPermission() && Shell.grantNotifListener();
-                        if (ok) {
-                            LogBus.add("下拉菜单：通知读取权限已开启");
-                        } else {
-                            LogBus.add("下拉菜单：无法自动开启，请在系统设置中允许「双屏手势」读取通知");
-                            try {
-                                Intent i = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
-                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                startActivity(i);
-                            } catch (Throwable ignored) { }
-                        }
-                        main.postDelayed(() -> {
-                            if (shadePanel != null) shadePanel.refreshNotifs();
-                        }, 900);
-                    });
-                }
-            });
+            String key = shadeConfigKey();
+            ShadePanel panel = cachedShade;
+            if (panel == null || !key.equals(cachedShadeKey)) {
+                panel = buildShadePanel(wc);
+            }
 
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    // NOT_FOCUSABLE is essential: a focusable overlay on the lower display flips the
+                    // system's single FocusedDisplayId from 0 to 2, and it never flips back after the
+                    // console closes, so the upper screen stops receiving gamepad input entirely.
+                    // The console is touch-only, so keys are simply released to the focus display,
+                    // and BACK is forwarded to the panel to close it.
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | (p < 0.999f ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0),
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.START;
             lp.setTitle("DuoShadePanel");
             wm.addView(panel, lp);
+            cachedShade = null;
             shadeWm = wm;
             shadePanel = panel;
-            LogBus.add("下拉菜单：已打开");
+            shadeLp = lp;
+            panel.applyReveal(p, x);
+            // Touch-only console: the stick reader is intentionally not started here.
+            rememberFocusDisplay();
+            return true;
         } catch (Throwable t) {
-            LogBus.add("下拉菜单打开失败：" + shortErr(t));
             shadePanel = null;
             shadeWm = null;
+            return false;
+        }
+    }
+
+    private ShadePanel buildShadePanel(Context wc) {
+        return new ShadePanel(wc, this, new ShadePanel.Listener() {
+                @Override public void onDismiss() {
+                    hideShade();
+                }
+
+                @Override public void onLaunchShortcut(final String component,
+                                                       final int target) {
+                    new Prefs(GestureService.this).recordAppUse(component);
+                    hideShade();
+                    Bg.post(() -> launchShortcut(component, target));
+                }
+
+                @Override public void onOpenSettings() {
+                    hideShade();
+                    Bg.post(() -> {
+                        clearLowerPresentationBlocker(getPackageName());
+                        ShizukuExec.exec(
+                                "am start --display " + Prefs.LOWER_DISPLAY
+                                        + " -n com.duo.gestures/.MainActivity", 8000);
+                    });
+                }
+
+                @Override public void onEnableNotificationAccess() {
+                    hideShade();
+                    Bg.post(() -> {
+                        if (ShizukuExec.hasPermission()) {
+                            clearLowerPresentationBlocker(getPackageName());
+                            ShizukuExec.exec(
+                                    "am start --display " + Prefs.LOWER_DISPLAY
+                                            + " -a android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS", 8000);
+                        } else {
+                            try {
+                                Intent i = new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS");
+                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                startActivity(i);
+                            } catch (Throwable ignored) { }
+                        }
+                    });
+                }
+
+                @Override public void onCollapseMove(float p, float x) {
+                    if (shadePanel != null) shadePanel.applyReveal(p, x);
+                }
+
+                @Override public void onCollapseRelease(float p, float x, boolean dismiss) {
+                    if (shadePanel == null) return;
+                    if (!dismiss) {
+                        // release without enough distance: spring back to fully open
+                        shadeDragP = p;
+                        animateShade(1f, x, true);
+                        return;
+                    }
+                    shadeDragP = p;
+                    animateShade(0f, x, false);
+                }
+            });
+    }
+
+    /** No gamepad navigation exists any more; this only lets the panel drop its own overlays. */
+    private void stopStickReader() {
+        ShadePanel p = shadePanel;
+        if (p != null) {
+            try { p.stopStick(); } catch (Throwable ignored) { }
         }
     }
 
     private void hideShade() {
+        stopStickReader();
         if (shadePanel != null) {
-            LogBus.add("下拉菜单：已关闭");
             if (shadeWm != null) {
                 try { shadeWm.removeViewImmediate(shadePanel); } catch (Throwable ignored) { }
             }
+            cachedShade = shadePanel;
+            cachedShadeKey = shadeConfigKey();
         }
         shadePanel = null;
         shadeWm = null;
+        shadeLp = null;
+        shadeDragActive = false;
+        setPadTouchEnabled(true);
+        restoreFocusDisplay();
     }
 
-    /** Tapped a notification: bring its app to the lower display (moves the task if needed). */
-    private void openNotificationOnLower(NotificationCollector.Notif n) {
-        if (n == null) return;
-        for (Shell.RootTask t : Shell.getRootTasks()) {
-            if (n.pkg.equals(t.pkg) && Shell.isToggleableTask(t)) {
-                if (Shell.bringToDisplay(t, Prefs.LOWER_DISPLAY)) {
-                    LogBus.add("下拉菜单：打开 " + n.appLabel + " → 下屏");
-                } else {
-                    LogBus.add("下拉菜单：打开 " + n.appLabel + " 失败");
+    /** Display that owned the system keyboard focus when the console was opened; -1 = unknown. */
+    private int shadeFocusDisplay = -1;
+
+    private static int parseFocusedDisplay(String out) {
+        if (out == null) return -1;
+        int i = out.indexOf("FocusedDisplayId");
+        if (i < 0) return -1;
+        int j = i + "FocusedDisplayId".length();
+        while (j < out.length() && (out.charAt(j) == ':' || out.charAt(j) == ' ' || out.charAt(j) == '=')) j++;
+        int start = j;
+        while (j < out.length() && Character.isDigit(out.charAt(j)) && j - start < 3) j++;
+        if (j == start) return -1;
+        try { return Integer.parseInt(out.substring(start, j)); } catch (Throwable t) { return -1; }
+    }
+
+    private static int readFocusedDisplay() {
+        try {
+            ShizukuExec.Result r = ShizukuExec.exec(
+                    "dumpsys input 2>/dev/null | grep -m1 FocusedDisplayId", 5000);
+            return r == null ? -1 : parseFocusedDisplay(r.out);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /** Snapshot the focused display before the console takes over, so closing can put it back. */
+    private void rememberFocusDisplay() {
+        shadeFocusDisplay = -1;
+        Bg.post(() -> shadeFocusDisplay = readFocusedDisplay());
+    }
+
+    /**
+     * Puts the system keyboard focus back on the display it was on before the console opened.
+     * The framework has a single FocusedDisplayId; the window manager re-evaluates it whenever the
+     * overlay's key stream is handled and ends up pinned to the lower display, which silently
+     * kills every gamepad key on the upper screen. A key event addressed at a display makes the
+     * dispatcher adopt that display, and KEYCODE_UNKNOWN is inert for apps, so it only moves focus.
+     */
+    private void restoreFocusDisplay() {
+        final int want = shadeFocusDisplay;
+        shadeFocusDisplay = -1;
+        if (want < 0) return;
+        Bg.post(() -> {
+            if (readFocusedDisplay() == want) return;
+            ShizukuExec.exec("input -d " + want + " keyevent 0", 4000);
+        });
+    }
+
+    /** Tapped an app shortcut: bring its app to the foreground on the lower display. */
+    /**
+     * Dual-screen games such as Peanuts Native add a TYPE_PRESENTATION window on the lower
+     * display; its layer is above all normal app windows, so any app opened underneath is hidden.
+     * The presentation is tied to its host activity's visibility: once the host is no longer
+     * visible the window is hidden automatically, while the game process and its task stay alive
+     * in the background (recents). So send the host's display home instead of killing the game.
+     */
+    private void clearLowerPresentationBlocker(String targetPkg) {
+        List<String> blockers = Shell.presentationPackagesOnDisplay(Prefs.LOWER_DISPLAY);
+        boolean sentHome = false;
+        for (String pkg : blockers) {
+            if (pkg == null || pkg.equals(getPackageName()) || pkg.equals(targetPkg)) continue;
+            // Remember any app that owns a presentation window: its next launch from the panel
+            // will use the dual-screen path even when its name does not match the heuristics.
+            new Prefs(GestureService.this).addDualScreenApp(pkg);
+            List<Integer> displays = new ArrayList<>();
+            for (Shell.RootTask t : Shell.getRootTasks()) {
+                if (pkg.equals(t.pkg) && t.displayId >= 0 && !displays.contains(t.displayId)) {
+                    displays.add(t.displayId);
                 }
+            }
+            if (displays.isEmpty()) {
+                // Host display could not be resolved: background both screens as a fallback.
+                displays.add(Prefs.UPPER_DISPLAY);
+                displays.add(Prefs.LOWER_DISPLAY);
+            }
+            boolean ok = false;
+            for (int d : displays) {
+                if (Shell.home(d)) ok = true;
+            }
+            if (ok) sentHome = true;
+        }
+        if (sentHome) {
+            // Wait for the presentation window to actually leave the screen (usually < 500ms).
+            for (int i = 0; i < 10; i++) {
+                try { Thread.sleep(150); } catch (InterruptedException ignored) { }
+                if (!hasForeignPresentation(targetPkg)) break;
+            }
+        }
+    }
+
+    /** True when some other package still has a visible presentation window on the lower display. */
+    private boolean hasForeignPresentation(String targetPkg) {
+        for (String p : Shell.presentationPackagesOnDisplay(Prefs.LOWER_DISPLAY)) {
+            if (p != null && !p.equals(getPackageName()) && !p.equals(targetPkg)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Displays hosting a visible companion (TYPE_PRESENTATION) window on the lower display.
+     *
+     * Such a window is NOT_FOCUSABLE and sits on top of the secondary launcher, so key events
+     * injected with `input -d 2 keyevent ...` are delivered to the launcher and swallowed:
+     * swiping up on the lower screen cannot go home and edge Back cannot reach the game, while
+     * the upper screen (where the game activity actually lives) works normally. Sending the key
+     * to the host display backgrounds the whole task and its companion window disappears.
+     */
+    private List<Integer> companionHostDisplays() {
+        List<Integer> out = new ArrayList<>();
+        List<String> pkgs = Shell.presentationPackagesOnDisplay(Prefs.LOWER_DISPLAY);
+        boolean found = false;
+        if (!pkgs.isEmpty()) {
+            List<Shell.RootTask> tasks = Shell.getRootTasks();
+            for (String pkg : pkgs) {
+                if (pkg == null || pkg.equals(getPackageName())) continue;
+                found = true;
+                // Learning: the next launch from the panel will use the dual-screen path even
+                // when the app name does not match the heuristics.
+                new Prefs(this).addDualScreenApp(pkg);
+                for (Shell.RootTask t : tasks) {
+                    if (pkg.equals(t.pkg) && t.displayId >= 0 && !out.contains(t.displayId)) {
+                        out.add(t.displayId);
+                    }
+                }
+            }
+        }
+        if (found && out.isEmpty()) {
+            // Host display could not be resolved: background both screens as a fallback.
+            out.add(Prefs.UPPER_DISPLAY);
+            out.add(Prefs.LOWER_DISPLAY);
+        }
+        return out;
+    }
+
+    /** Home on the gesture display, plus the host display of any visible companion window. */
+    private boolean homeWithCompanion(int displayId) {
+        boolean ok = Shell.home(displayId);
+        if (displayId != Prefs.LOWER_DISPLAY) return ok;
+        for (int d : companionHostDisplays()) {
+            if (d != displayId && Shell.home(d)) ok = true;
+        }
+        scheduleStraySearchDismiss();
+        return ok;
+    }
+
+    /**
+     * A swipe-up can leave a stray tap on the launcher's search box, and its IME often appears
+     * only after Home has been injected. Recheck twice and dismiss it with BACK, which the IME
+     * consumes itself so the app underneath never navigates back.
+     */
+    private void scheduleStraySearchDismiss() {
+        main.postDelayed(() -> Bg.post(this::dismissStraySearchInput), 300);
+        main.postDelayed(() -> Bg.post(this::dismissStraySearchInput), 850);
+    }
+
+    private void dismissStraySearchInput() {
+        ShizukuExec.Result ime = ShizukuExec.exec(
+                "dumpsys input_method | grep -m1 'mInputShown=true'", 5000);
+        if (ime.code == 0 && ime.out.contains("mInputShown=true")) {
+            ShizukuExec.exec("input -d " + Prefs.LOWER_DISPLAY + " keyevent 4", 5000);
+        }
+    }
+
+    /**
+     * Opens an app on exactly the display the user picked in the panel's "打开到" menu.
+     *
+     * The other display is never touched: no HOME to a companion-window host, no cross-display
+     * task move. If this app already owns a task on the target display it is simply brought
+     * forward; otherwise a new task is started there while the task on the other display keeps
+     * running untouched (both screens can show different apps at the same time).
+     */
+    private void openOnDisplay(String pkg, String component, int displayId) {
+        // A running dual-screen game keeps a TYPE_PRESENTATION window on the lower display and
+        // that layer is above every normal app window, so an app started underneath it would be
+        // invisible. Background the companion's host first (the game task stays in recents) so
+        // the app the user just picked is actually on screen.
+        if (displayId == Prefs.LOWER_DISPLAY && hasForeignPresentation(pkg)) {
+            clearLowerPresentationBlocker(pkg);
+        }
+        for (Shell.RootTask t : Shell.getRootTasks()) {
+            if (pkg == null || !pkg.equals(t.pkg) || !Shell.isToggleableTask(t)) continue;
+            if (t.displayId == displayId) {
+                Shell.bringToDisplay(t, displayId);
                 return;
             }
         }
-        String comp = Shell.launcherComponentFor(this, n.pkg);
-        if (comp != null && Shell.launchOnDisplay(comp, Prefs.LOWER_DISPLAY)) {
-            LogBus.add("下拉菜单：打开 " + n.appLabel + " → 下屏");
-        } else {
-            LogBus.add("下拉菜单：应用 " + n.appLabel + " 无法启动");
+        if (component != null) Shell.launchOnDisplay(component, displayId);
+    }
+
+    private void launchShortcut(String component, int target) {
+        if (component == null || !component.contains("/")) return;
+        String pkg = component.substring(0, component.indexOf('/'));
+        if (target == Prefs.DISPLAY_DUAL) {
+            new Prefs(this).addDualScreenApp(pkg);
+            openDualScreen(pkg, component);
+        } else if (target == Prefs.UPPER_DISPLAY || target == Prefs.LOWER_DISPLAY) {
+            openOnDisplay(pkg, component, target);
         }
     }
 
-    private void performAction(String action, int displayId) {
-        Prefs p = new Prefs(this);
-        switch (action) {
-            case Prefs.ACT_NONE:
-                break;
-            case Prefs.ACT_HOME:
-                if (Shell.home(displayId)) LogBus.add(Util.displayName(displayId) + "：回桌面");
-                else LogBus.add(Util.displayName(displayId) + "：回桌面失败（请检查 Shizuku 授权）");
-                break;
-            case Prefs.ACT_BACK:
-                if (Shell.back(displayId)) LogBus.add(Util.displayName(displayId) + "：返回");
-                else LogBus.add(Util.displayName(displayId) + "：返回失败（请检查 Shizuku 授权）");
-                break;
-            case Prefs.ACT_RECENTS:
-                LogBus.add("下屏：最近任务");
-                Bg.main(this::showRecents);
-                break;
-            case Prefs.ACT_TOGGLE:
-                toggleFromDisplay(displayId);
-                break;
-            case Prefs.ACT_LAUNCH: {
-                String comp = p.targetComponent();
-                if (comp == null || comp.isEmpty()) {
-                    LogBus.add("尚未选择“启动指定应用”的 App，动作已跳过");
-                    break;
-                }
-                String label = p.targetLabel().isEmpty() ? comp : p.targetLabel();
-                if (Shell.launchOnDisplay(comp, displayId)) LogBus.add(Util.displayName(displayId) + "：启动 " + label);
-                else LogBus.add("启动应用失败：" + comp);
+    /**
+     * Dual-screen apps must start their main activity on the upper (default) display: the app
+     * then attaches a TYPE_PRESENTATION companion window to the lower display, so both screens
+     * are used. Starting with --display 2 puts the main activity on the lower display instead
+     * and no presentation is created (Peanuts Native etc. only ever show on one screen).
+     */
+    private void openDualScreen(String pkg, String component) {
+        clearLowerPresentationBlocker(pkg);
+        List<Shell.RootTask> tasks = Shell.getRootTasks();
+        for (Shell.RootTask t : tasks) {
+            if (pkg.equals(t.pkg) && Shell.isToggleableTask(t)
+                    && t.displayId == Prefs.UPPER_DISPLAY) {
+                Shell.bringToDisplay(t, Prefs.UPPER_DISPLAY);
+                return;
+            }
+        }
+        // A leftover task on the lower display (e.g. launched by an older build) must go back
+        // to the upper display first, otherwise the app has no presentation display to use.
+        for (Shell.RootTask t : tasks) {
+            if (pkg.equals(t.pkg) && Shell.isToggleableTask(t)
+                    && t.displayId == Prefs.LOWER_DISPLAY) {
+                Shell.moveStack(t.rootId, Prefs.UPPER_DISPLAY);
                 break;
             }
-            default:
-                break;
         }
+        Shell.launchOnDisplay(component, Prefs.UPPER_DISPLAY);
+    }
+
+    private void performAction(String action, int displayId) {
+        if (action == null) return;
+        String msg = null;
+        if (action.startsWith(Actions.PREFIX_KEY)
+                || action.startsWith(Actions.PREFIX_TILE)
+                || action.startsWith(Actions.PREFIX_SYS)) {
+            msg = Actions.run(this, action, displayId);
+        } else {
+            Prefs p = new Prefs(this);
+            switch (action) {
+                case Prefs.ACT_NONE:
+                    break;
+                case Prefs.ACT_HOME:
+                    msg = homeWithCompanion(displayId) ? "回桌面" : "回桌面失败";
+                    break;
+                case Prefs.ACT_BACK:
+                    msg = Shell.back(displayId) ? "返回" : "返回失败";
+                    break;
+                case Prefs.ACT_RECENTS:
+                    Bg.main(this::showRecents);
+                    msg = "最近任务";
+                    break;
+                case Prefs.ACT_FOCUS:
+                    msg = switchFocus() ? null : "切换焦点失败"; // focus effect shows its own badge
+                    break;
+                case Prefs.ACT_TOGGLE:
+                    toggleFromDisplay(focusedDisplay()); // moves the app on the focused screen; has its own prompt
+                    break;
+                case Prefs.ACT_LAUNCH: {
+                    String comp = p.targetComponent();
+                    if (comp == null || comp.isEmpty()) {
+                        msg = "未选择要启动的应用";
+                        break;
+                    }
+                    String label = p.targetLabel().isEmpty() ? comp : p.targetLabel();
+                    msg = Shell.launchOnDisplay(comp, displayId) ? "启动 · " + label : "启动失败 · " + label;
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+        if (msg != null && !msg.isEmpty()) flash(displayId, msg);
+    }
+
+    /** The display that currently holds input focus (falls back to the lower display, then upper). */
+    private int focusedDisplay() {
+        Shell.Focus f = Shell.getFocus();
+        int src = f.topFocusedDisplay;
+        if (src != Prefs.UPPER_DISPLAY && src != Prefs.LOWER_DISPLAY) {
+            src = f.focusPkg.get(Prefs.LOWER_DISPLAY) != null ? Prefs.LOWER_DISPLAY : Prefs.UPPER_DISPLAY;
+        }
+        return src;
     }
 
     /** Moves the top app of sourceDisplay to the other display. */
@@ -505,16 +1249,13 @@ public class GestureService extends AccessibilityService {
         String srcName = Util.displayName(sourceDisplay);
         String dstName = Util.displayName(target);
         if (top == null) {
-            LogBus.add("切屏：" + srcName + "当前是桌面，没有可切换的应用");
             flash(sourceDisplay, srcName + "当前是桌面");
             return;
         }
         String label = top.label(this);
         if (Shell.moveStack(top.rootId, target)) {
-            LogBus.add("切屏：" + label + "  " + srcName + " → " + dstName);
             flash(target, label + " 已切到" + dstName);
         } else {
-            LogBus.add("切屏：移动 " + label + " 失败");
             flash(sourceDisplay, "切换失败");
         }
     }
@@ -523,7 +1264,7 @@ public class GestureService extends AccessibilityService {
 
     void showRecents() {
         if (recentsPanel != null) {
-            hideRecents();
+            recentsPanel.dismissAnimated();
             return;
         }
         Bg.post(() -> {
@@ -535,10 +1276,7 @@ public class GestureService extends AccessibilityService {
     private void buildRecents(List<Shell.RootTask> tasks) {
         if (instance != this || recentsPanel != null) return;
         Display d = displayManager != null ? displayManager.getDisplay(Prefs.LOWER_DISPLAY) : null;
-        if (d == null) {
-            LogBus.add("最近任务：未找到下屏");
-            return;
-        }
+        if (d == null) return;
         try {
             Context wc = overlayContext(d, overlayViaWindowContext);
             WindowManager wm = wc.getSystemService(WindowManager.class);
@@ -553,6 +1291,14 @@ public class GestureService extends AccessibilityService {
                 @Override public void onMove(Shell.RootTask t) {
                     hideRecents();
                     Bg.post(() -> moveRecent(t));
+                }
+
+                @Override public void onCloseTask(Shell.RootTask t) {
+                    closeRecent(t);
+                }
+
+                @Override public void onCloseAll() {
+                    closeAllRecents();
                 }
 
                 @Override public void onDismiss() {
@@ -571,8 +1317,8 @@ public class GestureService extends AccessibilityService {
             wm.addView(panel, lp);
             recentsWm = wm;
             recentsPanel = panel;
+            panel.open();
         } catch (Throwable t) {
-            LogBus.add("最近任务面板打开失败：" + shortErr(t));
             recentsPanel = null;
             recentsWm = null;
         }
@@ -586,33 +1332,186 @@ public class GestureService extends AccessibilityService {
         recentsWm = null;
     }
 
+    /** Close one task from the recents panel; the panel stays open and refreshes its list. */
+    void closeRecent(final Shell.RootTask t) {
+        if (t == null) return;
+        Bg.post(() -> {
+            Shell.removeTask(t);
+            refreshRecents();
+        });
+    }
+
+    /** Close every app task listed in recents; the panel stays open and refreshes its list. */
+    void closeAllRecents() {
+        Bg.post(() -> {
+            for (Shell.RootTask t : Shell.getAppTasks()) Shell.removeTask(t);
+            refreshRecents();
+        });
+    }
+
+    /** Re-reads the task list off the main thread and updates the open panel. */
+    private void refreshRecents() {
+        final List<Shell.RootTask> tasks = Shell.getAppTasks();
+        Bg.main(() -> {
+            if (recentsPanel != null) recentsPanel.setTasks(tasks);
+        });
+    }
+
     /** Tap on an app row: bring it to the foreground on the display where it currently lives. */
     void foregroundRecent(Shell.RootTask t) {
-        String label = t.label(this);
-        if (Shell.bringToFront(t)) {
-            LogBus.add("最近任务：" + label + " 切到前台（" + Util.displayName(t.displayId) + "）");
-        } else {
-            LogBus.add("最近任务：把 " + label + " 切到前台失败");
-        }
+        // Also clear a foreign presentation overlay when returning to an upper-display app:
+        // dual-screen games keep their task on display 0 while their companion window sits on
+        // display 2, which would otherwise cover the app the user just switched to.
+        clearLowerPresentationBlocker(t.pkg);
+        Shell.bringToFront(t);
     }
 
     /** Tap on the optional chip: move the app to the other display. */
     void moveRecent(Shell.RootTask t) {
-        String label = t.label(this);
         int target = Shell.otherDisplay(t.displayId);
-        if (Shell.moveStack(t.rootId, target)) {
-            LogBus.add("最近任务：" + label + " " + Util.displayName(t.displayId) + " → " + Util.displayName(target));
-        } else {
-            LogBus.add("最近任务：把 " + label + " 移到" + Util.displayName(target) + "失败");
-        }
+        if (target == Prefs.LOWER_DISPLAY) clearLowerPresentationBlocker(t.pkg);
+        Shell.moveStack(t.rootId, target);
     }
 
     // ------------------------------------------------------------------ physical BACK key: long press = move app, double tap = switch focus
 
+    // ------------------------------------------------------------------ custom hotkey -> pull-down console
+
+    /** Rebuilds the per-key state machine whenever the settings change. */
+    private void syncConsoleKeys(Prefs p) {
+        String key = p.consoleKeyConfig() + "|" + p.masterEnabled() + "|" + p.shadeEnabled();
+        if (key.equals(consoleConfigKey)) return;
+        consoleConfigKey = key;
+        for (ConsoleKeyState s : consoleStates.values()) clearConsoleState(s);
+        consoleStates.clear();
+        if (!p.masterEnabled() || !p.shadeEnabled()) return;
+        for (int[] b : p.consoleBindings()) {
+            consoleStates.put(b[0], new ConsoleKeyState(b[0], b[1]));
+        }
+    }
+
+    private void clearConsoleState(ConsoleKeyState s) {
+        if (s.longRunnable != null) main.removeCallbacks(s.longRunnable);
+        if (s.singleRunnable != null) main.removeCallbacks(s.singleRunnable);
+        s.longRunnable = null;
+        s.singleRunnable = null;
+        s.downTime = -1;
+        s.longFired = false;
+        s.pendingSingle = false;
+    }
+
+    private void cancelConsoleDouble(ConsoleKeyState s) {
+        if (s.singleRunnable != null) main.removeCallbacks(s.singleRunnable);
+        s.singleRunnable = null;
+        s.pendingSingle = false;
+    }
+
+    /** Open the console when it is hidden, close it when it is already on screen. */
+    private void toggleConsole() {
+        if (shadePanel != null) hideShade();
+        else showShade();
+    }
+
+    /**
+     * Handles one hardware key that the user bound to the console. The key is consumed entirely
+     * (DOWN + UP) so it never reaches the app underneath: that is the point of a global hotkey.
+     */
+    private boolean handleConsoleKey(KeyEvent event, final ConsoleKeyState s, Prefs p) {
+        int action = event.getAction();
+        if (action == KeyEvent.ACTION_DOWN) {
+            if (s.mode == Prefs.TRIG_SINGLE) {
+                if (event.getRepeatCount() == 0) {
+                    toggleConsole();
+                    hapticRelease();
+                }
+            } else if (s.mode == Prefs.TRIG_LONG) {
+                if (event.getRepeatCount() == 0) {
+                    s.downTime = event.getEventTime();
+                    s.longFired = false;
+                    if (s.longRunnable != null) main.removeCallbacks(s.longRunnable);
+                    final ConsoleKeyState fs = s;
+                    s.longRunnable = () -> {
+                        if (fs.downTime < 0 || fs.longFired) return;
+                        fs.longFired = true;
+                        toggleConsole();
+                        hapticRelease();
+                    };
+                    main.postDelayed(s.longRunnable, p.consoleLongMs());
+                } else if (!s.longFired && s.downTime >= 0
+                        && event.getEventTime() - s.downTime >= p.consoleLongMs()
+                        && s.longRunnable != null) {
+                    // Key repeat arrived after the threshold but before the timer ran: fire now.
+                    main.removeCallbacks(s.longRunnable);
+                    s.longRunnable.run();
+                }
+            } else if (event.getRepeatCount() == 0) {
+                // TRIG_DOUBLE: decide on the release, consume DOWN right away.
+                s.downTime = event.getEventTime();
+            }
+            return true;
+        }
+        if (action == KeyEvent.ACTION_UP) {
+            if (s.mode == Prefs.TRIG_LONG) {
+                if (s.longRunnable != null) main.removeCallbacks(s.longRunnable);
+                s.longRunnable = null;
+                s.downTime = -1;
+                s.longFired = false;
+            } else if (s.mode == Prefs.TRIG_DOUBLE) {
+                long now = event.getEventTime();
+                long down = s.downTime;
+                s.downTime = -1;
+                if (down < 0 || now - down > Math.max(600, p.consoleDoubleMs() * 2)) {
+                    cancelConsoleDouble(s);   // held too long to count as a short press
+                } else if (s.pendingSingle) {
+                    if (s.singleRunnable != null) main.removeCallbacks(s.singleRunnable);
+                    s.singleRunnable = null;
+                    s.pendingSingle = false;
+                    toggleConsole();
+                    hapticRelease();
+                } else {
+                    cancelConsoleDouble(s);
+                    s.pendingSingle = true;
+                    final ConsoleKeyState fs = s;
+                    s.singleRunnable = () -> {
+                        fs.pendingSingle = false;
+                        fs.singleRunnable = null;
+                    };
+                    main.postDelayed(s.singleRunnable, p.consoleDoubleMs());
+                }
+            }
+            return true; // also swallow the UP of a single press
+        }
+        return true;
+    }
+
+
     @Override
     public boolean onKeyEvent(KeyEvent event) {
-        if (event.getKeyCode() != KeyEvent.KEYCODE_BACK) return false;
-        Prefs p = new Prefs(this);
+        int code = event.getKeyCode();
+        // While the "capture key" dialog is waiting for a key press, let every hardware key reach
+        // that dialog untouched: it records the key code, and BACK cancels it. Otherwise a bound
+        // hotkey would be swallowed here and could never be re-captured or cancelled with B/BACK.
+        if (capturingConsoleKey) return false;
+        final Prefs keyPrefs = new Prefs(this);
+        // Custom console hotkeys take priority over the panel's own key handling and the BACK
+        // state machine, so even a key such as A / B / X / L1 can be bound to open the console.
+        syncConsoleKeys(keyPrefs);
+        ConsoleKeyState cs = consoleStates.get(code);
+        if (cs != null) {
+            if (code == KeyEvent.KEYCODE_BACK) clearBackState();
+            return handleConsoleKey(event, cs, keyPrefs);
+        }
+        // This service requests flagRequestFilterKeyEvents, so every hardware gamepad key reaches
+        // onKeyEvent BEFORE the window dispatcher. While the shade is open, forward navigation keys
+        // (including BACK, which the gamepad B button may map to) straight to the panel and consume
+        // them. Otherwise the FIRST D-pad press after pulling the shade down is spent on the
+        // overlay window's initial focus transfer: selection does not move and the window below
+        // visibly dims; only the second press reaches dispatchKeyEvent. Consuming here also means
+        // the key is never delivered to the app underneath, and the physical BACK state machine
+        // (long press / double tap) stays out of the way while the console is open.
+
+        if (code != KeyEvent.KEYCODE_BACK) return false;
+        Prefs p = keyPrefs;
         if (!p.masterEnabled() || !p.backToggleEnabled() || !ShizukuExec.hasPermission()) {
             // Without Shizuku a delayed single BACK cannot be re-injected, so keep pure pass-through.
             clearBackState();
@@ -656,7 +1555,6 @@ public class GestureService extends AccessibilityService {
             if (down < 0) return true;
             if (doubleCandidate) {
                 doubleCandidate = false;
-                LogBus.add("返回键双击：切换屏幕焦点");
                 Bg.post(this::onBackDoubleTap);
                 return true;
             }
@@ -689,71 +1587,29 @@ public class GestureService extends AccessibilityService {
             d = f.topFocusedDisplay;
             if (d != Prefs.UPPER_DISPLAY && d != Prefs.LOWER_DISPLAY) d = Prefs.UPPER_DISPLAY;
         }
-        if (Shell.back(d)) LogBus.add("返回键：短按返回（" + Util.displayName(d) + "）");
-        else LogBus.add("返回键：短按返回失败（请检查 Shizuku 授权）");
-    }
-
-    /** Diagnostic only: feeds a synthetic BACK press/release (with real timing) through onKeyEvent. */
-    void debugBackHold(final long holdMs) {
-        main.post(() -> {
-            long now = SystemClock.uptimeMillis();
-            KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0);
-            onKeyEvent(down);
-            main.postDelayed(() -> {
-                long t = SystemClock.uptimeMillis();
-                KeyEvent up = new KeyEvent(now, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0);
-                boolean consumed = onKeyEvent(up);
-                LogBus.add("诊断：模拟返回键按住 " + holdMs + "ms，松开时 up consumed=" + consumed);
-            }, holdMs);
-        });
-    }
-
-    /** Diagnostic only: a single short tap. */
-    void debugBackTap() {
-        main.post(() -> {
-            long now = SystemClock.uptimeMillis();
-            onKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0));
-            onKeyEvent(new KeyEvent(now, now + 60, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0));
-            LogBus.add("诊断：模拟返回键单击");
-        });
-    }
-
-    /** Diagnostic only: two quick short taps (~120 ms apart). */
-    void debugBackDoubleTap() {
-        main.post(() -> {
-            long now = SystemClock.uptimeMillis();
-            onKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0));
-            onKeyEvent(new KeyEvent(now, now + 60, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0));
-            main.postDelayed(() -> {
-                long t = SystemClock.uptimeMillis();
-                onKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0));
-                onKeyEvent(new KeyEvent(t, t + 60, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0));
-                LogBus.add("诊断：模拟返回键双击");
-            }, 120);
-        });
+        Shell.back(d);
     }
 
     void onBackLongPress() {
-        Shell.Focus f = Shell.getFocus();
-        int src = f.topFocusedDisplay;
-        if (src != Prefs.UPPER_DISPLAY && src != Prefs.LOWER_DISPLAY) {
-            src = f.focusPkg.get(Prefs.LOWER_DISPLAY) != null ? Prefs.LOWER_DISPLAY : Prefs.UPPER_DISPLAY;
-        }
-        toggleFromDisplay(src);
+        toggleFromDisplay(focusedDisplay());
     }
 
     /** Double tap of BACK: move system focus to the other display and show the focus effect there. */
     void onBackDoubleTap() {
+        switchFocus();
+    }
+
+    /** Moves the system input focus to the other display and shows the focus effect there. */
+    private boolean switchFocus() {
         Shell.Focus f = Shell.getFocus();
         int cur = f.topFocusedDisplay;
         if (cur != Prefs.UPPER_DISPLAY && cur != Prefs.LOWER_DISPLAY) cur = Prefs.UPPER_DISPLAY;
         int target = Shell.otherDisplay(cur);
         if (Shell.focusDisplay(target)) {
-            LogBus.add("屏幕焦点：" + Util.displayName(cur) + " → " + Util.displayName(target));
             Bg.main(() -> showFocusEffect(target));
-        } else {
-            LogBus.add("屏幕焦点：切换失败（请检查 Shizuku 授权）");
+            return true;
         }
+        return false;
     }
 
     // ------------------------------------------------------------------ focus switch visual effect
@@ -784,8 +1640,7 @@ public class GestureService extends AccessibilityService {
             view.start(1180);
             main.removeCallbacks(focusCleanupRunnable);
             main.postDelayed(focusCleanupRunnable, 1450);
-        } catch (Throwable t) {
-            LogBus.add("焦点特效显示失败：" + shortErr(t));
+        } catch (Throwable ignored) {
         }
     }
 
@@ -801,11 +1656,133 @@ public class GestureService extends AccessibilityService {
         focusWm = null;
     }
 
+    // ------------------------------------------------------------------ blackout standby (double tap to wake)
+
+    /** Called by an action (gesture / shortcut) or the main screen. */
+    public static void enterBlackoutFromAction() {
+        final GestureService s = instance;
+        if (s != null) s.main.post(s::enterBlackout);
+    }
+
+    /**
+     * Puts both displays into a black standby state: an opaque black accessibility overlay with
+     * minimum brightness and FLAG_KEEP_SCREEN_ON, so the screens stay on (not truly off) and a
+     * double tap on either screen removes the overlay. A real "double tap to wake" from screen-off
+     * would need root to enable the touch controller's gesture mode, which this device does not have.
+     */
+    private void enterBlackout() {
+        if (instance != this || blackoutActive || displayManager == null) return;
+        int[] ids = {Display.DEFAULT_DISPLAY, Prefs.LOWER_DISPLAY};
+        boolean any = false;
+        for (int id : ids) {
+            Display d = displayManager.getDisplay(id);
+            if (d == null) continue;
+            try {
+                Context wc = overlayContext(d, overlayViaWindowContext);
+                WindowManager wm = wc.getSystemService(WindowManager.class);
+                if (wm == null) continue;
+                BlackoutView v = new BlackoutView(wc);
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                                | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                                | WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                        PixelFormat.OPAQUE);
+                lp.gravity = Gravity.TOP | Gravity.START;
+                lp.screenBrightness = 0.01f;
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+                lp.setTitle("DuoBlackout");
+                wm.addView(v, lp);
+                blackoutViews.add(v);
+                blackoutWms.add(wm);
+                any = true;
+            } catch (Throwable ignored) { }
+        }
+        if (!any) return;
+        blackoutActive = true;
+        if (blackoutReceiver == null) {
+            blackoutReceiver = new BroadcastReceiver() {
+                @Override public void onReceive(Context context, Intent intent) {
+                    // Power key pressed while in standby: leave standby so the next wake is normal.
+                    exitBlackout();
+                }
+            };
+        }
+        try {
+            registerReceiver(blackoutReceiver, new IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    Context.RECEIVER_NOT_EXPORTED);
+        } catch (Throwable ignored) { }
+    }
+
+    private void exitBlackout() {
+        if (blackoutActive) blackoutActive = false;
+        for (int i = 0; i < blackoutViews.size(); i++) {
+            try { blackoutWms.get(i).removeViewImmediate(blackoutViews.get(i)); } catch (Throwable ignored) { }
+        }
+        blackoutViews.clear();
+        blackoutWms.clear();
+        if (blackoutReceiver != null) {
+            try { unregisterReceiver(blackoutReceiver); } catch (Throwable ignored) { }
+        }
+    }
+
+    /** Opaque black full-screen view that exits standby on a double tap. */
+    private final class BlackoutView extends View {
+        private final Paint hintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final long hintUntil;
+        private long lastTapTime;
+        private float lastTapX, lastTapY;
+
+        BlackoutView(Context c) {
+            super(c);
+            setBackgroundColor(0xFF000000);
+            hintPaint.setColor(0x55FFFFFF);
+            hintPaint.setTextSize(17f * getResources().getDisplayMetrics().scaledDensity);
+            hintPaint.setTextAlign(Paint.Align.CENTER);
+            hintUntil = SystemClock.uptimeMillis() + 2200;
+            postInvalidateDelayed(2300);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (SystemClock.uptimeMillis() < hintUntil) {
+                float cy = getHeight() / 2f + hintPaint.getTextSize() / 3f;
+                canvas.drawText("双击屏幕亮屏", getWidth() / 2f, cy, hintPaint);
+            }
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent ev) {
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                long now = SystemClock.uptimeMillis();
+                float limit = 90f * getResources().getDisplayMetrics().density;
+                float dx = ev.getX() - lastTapX;
+                float dy = ev.getY() - lastTapY;
+                if (lastTapTime > 0 && now - lastTapTime <= 450 && dx * dx + dy * dy <= limit * limit) {
+                    exitBlackout();
+                    return true;
+                }
+                lastTapTime = now;
+                lastTapX = ev.getX();
+                lastTapY = ev.getY();
+            }
+            return true;
+        }
+    }
+
     // ------------------------------------------------------------------ small toast-like overlay
 
     private void flash(int displayId, String text) {
         Bg.main(() -> {
             if (instance != this) return;
+            // Only one prompt at a time: a new action replaces the previous one.
+            for (Runnable r : new ArrayList<>(flashCleanups)) {
+                try { r.run(); } catch (Throwable ignored) { }
+            }
+            flashCleanups.clear();
             try {
                 Display d = displayManager != null ? displayManager.getDisplay(displayId) : null;
                 if (d == null) return;
@@ -816,15 +1793,16 @@ public class GestureService extends AccessibilityService {
                 TextView tv = new TextView(wc);
                 tv.setText(text);
                 tv.setTextColor(0xFFFFFFFF);
-                tv.setTextSize(14);
+                tv.setTextSize(15);
                 tv.setGravity(Gravity.CENTER);
                 GradientDrawable bg = new GradientDrawable();
                 bg.setColor(0xE6111827);
                 bg.setCornerRadius(Util.dp(wc, 22));
                 tv.setBackground(bg);
-                int ph = Util.dp(wc, 20);
-                int pv = Util.dp(wc, 9);
+                int ph = Util.dp(wc, 22);
+                int pv = Util.dp(wc, 10);
                 tv.setPadding(ph, pv, ph, pv);
+                tv.setAlpha(0f);
 
                 WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -834,28 +1812,31 @@ public class GestureService extends AccessibilityService {
                                 | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                         PixelFormat.TRANSLUCENT);
-                lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-                lp.y = Util.dp(wc, 96);
+                lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                lp.y = Util.dp(wc, 40);
                 lp.setTitle("DuoFlash");
                 wm.addView(tv, lp);
+                tv.animate().alpha(1f).setDuration(110).start();
 
                 Runnable cleanup = () -> {
+                    try { tv.animate().cancel(); } catch (Throwable ignored) { }
                     try { wm.removeViewImmediate(tv); } catch (Throwable ignored) { }
                 };
                 flashCleanups.add(cleanup);
                 main.postDelayed(() -> {
-                    flashCleanups.remove(cleanup);
-                    cleanup.run();
-                }, 1500);
+                    try {
+                        tv.animate().alpha(0f).setDuration(200).withEndAction(() -> {
+                            flashCleanups.remove(cleanup);
+                            cleanup.run();
+                        }).start();
+                    } catch (Throwable ignored) {
+                        flashCleanups.remove(cleanup);
+                        cleanup.run();
+                    }
+                }, 1250);
             } catch (Throwable ignored) {
                 // a failed visual cue must never break the action itself
             }
         });
-    }
-
-    private static String shortErr(Throwable t) {
-        if (t == null) return "unknown";
-        String m = t.getMessage();
-        return t.getClass().getSimpleName() + (m == null ? "" : (": " + m));
     }
 }

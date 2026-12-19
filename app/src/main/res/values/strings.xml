@@ -2,8 +2,6 @@
 <resources>
     <string name="app_name">双屏手势</string>
     <string name="service_label">双屏手势 · 下屏手势条</string>
-    <string name="service_summary">下屏手势条 + 下拉菜单 + 返回键手势</string>
-    <string name="service_desc">为下屏补齐与上屏一致的手势：底部上滑回桌面、上滑并停顿打开最近任务、顶部下滑打开快捷设置与通知面板；同时监听机身返回键，长按把当前屏的应用切到另一块屏，点按两次切换上下屏焦点。本服务不会读取屏幕上的文字或其它应用的内容。</string>
-    <string name="notif_service_label">双屏手势 · 下屏通知读取</string>
-    <string name="a11y_settings">无障碍设置</string>
+    <string name="service_summary">下屏手势条 + 边缘与角落手势 + 快捷应用面板 + 返回键手势</string>
+    <string name="service_desc">为下屏补齐与上屏一致的手势：底部上滑回桌面、上滑并停顿打开最近任务、顶部下滑打开快捷应用面板，并支持左右边缘中段及边缘上方 / 下方靠近直角位置（四个角落方向）向内滑及停顿的自定义手势（动作可为按键映射、磁贴开关、系统开关与快捷选项等），手势过程提供震动反馈，并支持黑屏待机后双击屏幕亮屏；同时监听机身返回键，长按把当前屏的应用切到另一块屏，点按两次切换上下屏焦点。本服务不会读取屏幕上的文字或其它应用的内容。</string>
 </resources>

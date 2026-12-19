@@ -22,9 +22,7 @@ public final class Bg {
         WORKER.execute(() -> {
             try {
                 r.run();
-            } catch (Throwable t) {
-                LogBus.add("后台任务异常：" + t.getClass().getSimpleName() + " " + t.getMessage());
-            }
+            } catch (Throwable ignored) { }
         });
     }
 

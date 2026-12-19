@@ -7,14 +7,20 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 /**
- * Thin gesture strip at the very top of the lower display (overlay). A downward drag past the
- * threshold fires {@link Callback#onPullDown()} once, opening the lower pull-down panel.
+ * Thin gesture strip at the very top of the lower display (overlay). While the finger drags down,
+ * {@link Callback#onPullMove(float, float)} streams the live drag distance and x position so the
+ * panel can follow the finger; {@link Callback#onPullRelease(float, float, boolean)} ends the drag.
  */
 public class TopPullView extends View {
     public interface Callback {
-        void onPullDown();
+        /** Finger dragged down by dy (px) from the top edge; x is the current touch x on screen. */
+        void onPullMove(float dy, float x);
+
+        /** Drag ended; dy is the final downward distance, x the final touch x. */
+        void onPullRelease(float dy, float x, boolean cancelled);
     }
 
     private final Callback callback;
@@ -26,11 +32,12 @@ public class TopPullView extends View {
     private final float pillW;
     private final float pillH;
     private final float pillTop;
+    private final int touchSlop;
 
     private float downX;
     private float downY;
     private float threshold;
-    private boolean fired;
+    private boolean active;
     private float progress;
 
     public TopPullView(Context c, boolean showPill, Callback cb) {
@@ -40,6 +47,7 @@ public class TopPullView extends View {
         this.pillW = Util.dp(c, 44);
         this.pillH = Math.max(Util.dp(c, 4), 4f);
         this.pillTop = Util.dp(c, 5);
+        this.touchSlop = Math.max(1, ViewConfiguration.get(c).getScaledTouchSlop());
         fill.setColor(0xE6FFFFFF);
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeWidth(Math.max(1f, Util.dp(c, 1) * 0.8f));
@@ -76,7 +84,7 @@ public class TopPullView extends View {
             case MotionEvent.ACTION_DOWN:
                 downX = e.getX();
                 downY = e.getY();
-                fired = false;
+                active = false;
                 progress = 0f;
                 if (threshold <= 0) {
                     threshold = Math.max(Util.dp(getContext(), 18), getHeight() * 0.85f);
@@ -85,26 +93,37 @@ public class TopPullView extends View {
                 return true;
 
             case MotionEvent.ACTION_MOVE: {
+                float x = e.getX();
                 float dy = e.getY() - downY;
-                float dx = Math.abs(e.getX() - downX);
-                if (!fired && dy >= threshold && dy > dx * 0.8f) {
-                    fired = true;
-                    progress = 1f;
-                    if (callback != null) callback.onPullDown();
-                    invalidate();
-                } else if (!fired) {
-                    progress = Math.min(1f, Math.max(0f, dy / (threshold * 1.4f)));
-                    invalidate();
+                float dx = Math.abs(x - downX);
+                if (!active) {
+                    if (dy > touchSlop && dy > dx * 0.8f) {
+                        active = true;
+                        progress = 1f;
+                        if (callback != null) callback.onPullMove(dy, x);
+                        invalidate();
+                    } else {
+                        progress = Math.min(1f, Math.max(0f, dy / (threshold * 1.4f)));
+                        invalidate();
+                    }
+                } else if (callback != null) {
+                    callback.onPullMove(dy, x);
                 }
                 return true;
             }
 
             case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL:
-                fired = false;
+            case MotionEvent.ACTION_CANCEL: {
+                boolean wasActive = active;
+                float dy = e.getY() - downY;
+                float x = e.getX();
+                boolean cancelled = e.getActionMasked() == MotionEvent.ACTION_CANCEL;
+                active = false;
                 progress = 0f;
                 invalidate();
+                if (wasActive && callback != null) callback.onPullRelease(dy, x, cancelled);
                 return true;
+            }
 
             default:
                 return super.onTouchEvent(e);
