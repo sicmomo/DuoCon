@@ -294,8 +294,7 @@ public class MainActivity extends Activity {
         }
         btnPickApp.setAlpha(launchUsed ? 1f : 0.55f);
 
-        tvShadeApps.setText("分类 " + AppCatalog.catLabel(prefs.category())
-                + " · " + AppCatalog.sortLabel(prefs.sortMode()) + " · 默认 15 格");
+        tvShadeApps.setText(AppCatalog.sortLabel(prefs.sortMode()) + " · 默认 15 格");
         refreshConsoleKeySummary();
 
         refreshEdgeSummary();

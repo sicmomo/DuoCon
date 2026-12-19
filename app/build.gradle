@@ -10,8 +10,8 @@ android {
         applicationId "com.duo.gestures"
         minSdk 30
         targetSdk 36
-        versionCode 3
-        versionName "1.2.0"
+        versionCode 8
+        versionName "1.2.4"
     }
 
     buildTypes {
@@ -46,4 +46,5 @@ dependencies {
     implementation 'dev.rikka.shizuku:provider:13.1.5'
     implementation 'dev.rikka.shizuku:aidl:13.1.5'
 }
+
 

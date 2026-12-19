@@ -73,7 +73,6 @@ public final class Prefs {
     private static final String K_PANEL_STATUS = "panel_status_enabled";
     private static final String K_SORT = "shade_sort_mode";
     private static final String K_ORDER = "shade_custom_order";
-    private static final String K_CAT = "shade_category";
     private static final String K_STATS = "shade_app_stats";
     private static final String K_DUAL = "dual_screen_apps";
     private static final String K_DUAL_OFF = "dual_screen_off";
@@ -126,6 +125,8 @@ public final class Prefs {
 
     public Prefs(Context c) {
         sp = c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
+        // Category tabs were dropped (the panel is one flat list); drop the stale key as well.
+        if (sp.contains("shade_category")) sp.edit().remove("shade_category").apply();
     }
 
     public boolean masterEnabled() { return sp.getBoolean(K_MASTER, true); }
@@ -330,18 +331,7 @@ public final class Prefs {
         if (cur.remove(comp)) setShortcuts(cur);
     }
 
-    // -------- pull-down panel: category tab, sort mode, custom order --------
-
-    /** Active category capsule on the panel's top menu (switched with L1 / R1). */
-    public String category() {
-        String v = sp.getString(K_CAT, AppCatalog.CAT_ALL);
-        for (String s : AppCatalog.CAT_VALUES) if (s.equals(v)) return s;
-        return AppCatalog.CAT_ALL;
-    }
-
-    public void setCategory(String v) {
-        sp.edit().putString(K_CAT, v == null ? AppCatalog.CAT_ALL : v).apply();
-    }
+    // -------- pull-down panel: sort mode, custom order --------
 
     /** Order used for the panel's app grid (name ascending / descending / custom). */
     public String sortMode() {
@@ -423,6 +413,100 @@ public final class Prefs {
     /** Compact signature of the recorded usage, used to rebuild the cached panel after a launch. */
     public String appStatsKey() {
         return sp.getString(K_STATS, "");
+    }
+
+    // -------- console: game companion (in-console document reader) --------
+
+    private static final String K_COMP_DOCS = "companion_docs";
+    private static final String K_COMP_FONT = "companion_font_pct";
+    private static final String K_COMP_POS = "companion_pos";
+    public static final int DEFAULT_COMP_FONT_PCT = 100;
+
+    /** Recently opened companion documents (absolute paths), newest first. */
+    public List<String> companionDocs() {
+        List<String> out = new ArrayList<>();
+        String raw = sp.getString(K_COMP_DOCS, "");
+        if (raw == null || raw.isEmpty()) return out;
+        for (String line : raw.split("\n")) {
+            String p = line.trim();
+            if (!p.isEmpty() && !out.contains(p)) out.add(p);
+        }
+        return out;
+    }
+
+    private void setCompanionDocs(List<String> docs) {
+        List<String> out = new ArrayList<>();
+        if (docs != null) {
+            for (String d : docs) {
+                String p = d == null ? "" : d.trim();
+                if (!p.isEmpty() && !out.contains(p)) out.add(p);
+            }
+        }
+        sp.edit().putString(K_COMP_DOCS, TextUtils.join("\n", out)).apply();
+    }
+
+    public void addCompanionDoc(String path) {
+        if (path == null || path.isEmpty()) return;
+        List<String> list = companionDocs();
+        list.remove(path);
+        list.add(0, path);
+        while (list.size() > 30) list.remove(list.size() - 1);
+        setCompanionDocs(list);
+    }
+
+    public void removeCompanionDoc(String path) {
+        List<String> list = companionDocs();
+        if (list.remove(path)) setCompanionDocs(list);
+    }
+
+    /** Text zoom for the companion reader, percent (txt / html). */
+    public int companionFontPct() {
+        return clamp(sp.getInt(K_COMP_FONT, DEFAULT_COMP_FONT_PCT), 70, 200);
+    }
+
+    public void setCompanionFontPct(int v) {
+        sp.edit().putInt(K_COMP_FONT, clamp(v, 70, 200)).apply();
+    }
+
+    /** Remembered reading position (0..1 of the scroll range) for a document path. */
+    public float companionPos(String path) {
+        String raw = sp.getString(K_COMP_POS, "");
+        if (raw == null || raw.isEmpty() || path == null) return 0f;
+        for (String line : raw.split("\n")) {
+            int i = line.lastIndexOf('|');
+            if (i <= 0) continue;
+            if (line.substring(0, i).equals(path)) {
+                try {
+                    return Math.max(0f, Math.min(1f, Float.parseFloat(line.substring(i + 1))));
+                } catch (Throwable ignored) { }
+            }
+        }
+        return 0f;
+    }
+
+    public void setCompanionPos(String path, float frac) {
+        if (path == null || path.isEmpty()) return;
+        frac = Math.max(0f, Math.min(1f, frac));
+        String raw = sp.getString(K_COMP_POS, "");
+        StringBuilder sb = new StringBuilder();
+        boolean found = false;
+        if (raw != null && !raw.isEmpty()) {
+            for (String line : raw.split("\n")) {
+                int i = line.lastIndexOf('|');
+                if (i <= 0) continue;
+                if (line.substring(0, i).equals(path)) {
+                    found = true;
+                    line = path + "|" + frac;
+                }
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(line);
+            }
+        }
+        if (!found) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(path).append('|').append(frac);
+        }
+        sp.edit().putString(K_COMP_POS, sb.toString()).apply();
     }
 
     /**

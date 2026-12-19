@@ -1,5 +1,8 @@
 package com.duo.gestures;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ComponentName;
@@ -13,6 +16,7 @@ import android.graphics.Canvas;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -27,9 +31,11 @@ import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -39,6 +45,7 @@ import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -60,6 +67,8 @@ public class ShadePanel extends FrameLayout {
         void onOpenSettings();
         /** Tapped the "开启通知图标" hint: open the system notification-access settings. */
         void onEnableNotificationAccess();
+        /** Companion page asked for the "all files access" system screen. */
+        void onOpenStorageSettings();
         /** Follow-finger swipe up: p = 1 fully open .. 0 fully collapsed, x = finger x. */
         void onCollapseMove(float p, float x);
         /** Released the swipe-up drag; dismiss = true finishes collapsing to closed. */
@@ -109,7 +118,7 @@ public class ShadePanel extends FrameLayout {
      */
     private static final int VISIBLE_ROWS = 3;
     /** Fixed vertical chrome in dp: card top padding, status row, category row, launch bar, page padding. */
-    private static final int CHROME_DP = 6 + 38 + 2 + 34 + 2 + 6 + 6 + 12;
+    private static final int CHROME_DP = 6 + 38 + 2 + 32 + 2 + 6 + 6 + 12;
     /** Vertical gap between grid rows, dp. */
     private static final int ROW_GAP_DP = 8;
 
@@ -121,7 +130,47 @@ public class ShadePanel extends FrameLayout {
     private LinearLayout appsPage;
     private LinearLayout topBar, timeBox, menuRow;
     private ScrollView appScroll;
+    /** Both tabs live in this overlapping stack so a page switch can slide them horizontally. */
+    private FrameLayout pageStack;
+    private StickyTabsView tabs;
+    private LinearLayout ctxHost;
+    private float pageProgress = 0f;           // 0 = 全部应用 fully shown, 1 = 游戏伴侣 fully shown
+    private ValueAnimator pageAnimator;
+    private VelocityTracker vt;
+    private int cardPadXPx;
+    private float sheetRadiusPx;
+    /** Full-screen document reading: header hidden, sheet edge-to-edge (persists across collapse). */
+    private boolean fullscreen = false;
+    private TextView fsHint;
+    private static final long FS_HINT_MS = 2800;
+    /** In-console document reader ("游戏伴侣"), a peer tab of the app grid. */
+    private CompanionPanel companion;
+
+    // Two peer tabs in the header row: 0 = 全部应用 (app grid), 1 = 游戏伴侣 (document reader).
+    private static final int PAGE_APPS = 0;
+    private static final int PAGE_COMPANION = 1;
+    private int page = PAGE_APPS;
+    /** Away from the console (closed) for this long with no touch -> leave the companion session. */
+    private static final long COMPANION_IDLE_MS = 30 * 60 * 1000L;
+    private boolean consoleAttached = false;
+    private long lastTouchAt = SystemClock.uptimeMillis();
+    private final BroadcastReceiver sleepReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (intent == null || intent.getAction() == null) return;
+            String a = intent.getAction();
+            // Device went to sleep / screensaver: end the companion session like a long idle would.
+            if (Intent.ACTION_SCREEN_OFF.equals(a) || Intent.ACTION_DREAMING_STARTED.equals(a)) {
+                resetCompanionSession();
+            }
+        }
+    };
+    private final Runnable companionIdleReset = new Runnable() {
+        @Override public void run() {
+            if (!consoleAttached) resetCompanionSession();
+        }
+    };
     private boolean expanded;          // true: show every app of the active category
+    private boolean appDragging;       // long-press drag of a tile in custom order is in progress
 
     // 口袋掌游-style sort radio menu (opens from the top-right button / gamepad Y)
     private View sortMenu;
@@ -315,13 +364,15 @@ public class ShadePanel extends FrameLayout {
         card.addView(topBar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, Util.dp(wc, 38)));
 
-        // Floating white rounded card — the desktop's inner panel: category capsules + app grid.
+        // Floating white rounded card — the desktop's inner panel: tabs + page content.
+        cardPadXPx = cardPadX;
+        sheetRadiusPx = Util.dp(wc, Math.round(CARD_RADIUS_DP));
         sheetBody = new LinearLayout(wc);
         sheetBody.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bodyBg = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM, SHEET_COLORS);
         int innerPadX = Util.dp(wc, INNER_PAD_X_DP);
-        bodyBg.setCornerRadius(Util.dp(wc, Math.round(CARD_RADIUS_DP)));
+        bodyBg.setCornerRadius(sheetRadiusPx);
         bodyBg.setStroke(Math.max(1, Util.dp(wc, 1)), SHEET_BORDER);
         sheetBody.setBackground(bodyBg);
         sheetBody.setPadding(innerPadX, Util.dp(wc, 6), innerPadX, Util.dp(wc, 6));
@@ -329,8 +380,7 @@ public class ShadePanel extends FrameLayout {
         sheetBody.setElevation(Util.dp(wc, 3));
         sheetBody.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
-                        Util.dp(wc, Math.round(CARD_RADIUS_DP)));
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), sheetRadiusPx);
             }
         });
         LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
@@ -341,16 +391,21 @@ public class ShadePanel extends FrameLayout {
         bodyLp.setMarginEnd(Util.dp(wc, CARD_MARGIN_X_DP));
         card.addView(sheetBody, bodyLp);
 
-        // RetroidLauncher-style category capsules; L1 / R1 cycle them, right button cycles order.
+        // Header row: two peer tabs ("全部应用" | "游戏伴侣") plus the active tab's controls.
         menuRow = new LinearLayout(wc);
         menuRow.setOrientation(LinearLayout.HORIZONTAL);
         menuRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams menuLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, Util.dp(wc, 34));
+                LinearLayout.LayoutParams.MATCH_PARENT, Util.dp(wc, 32));
         menuLp.topMargin = Util.dp(wc, 2);
         sheetBody.addView(menuRow, menuLp);
 
-        // One scrollable page: the app grid.
+        // Horizontal page stack: the app grid and the companion reader overlap here so a tab
+        // switch can slide the outgoing page out and the incoming page in side by side.
+        pageStack = new FrameLayout(wc);
+        pageStack.setClipChildren(true);
+
+        // Page 0: the app grid.
         appScroll = new ScrollView(wc);
         appScroll.setVerticalScrollBarEnabled(false);
         appScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
@@ -359,9 +414,42 @@ public class ShadePanel extends FrameLayout {
         appsPage.setPadding(0, Util.dp(wc, 2), 0, Util.dp(wc, 4));
         appScroll.addView(appsPage, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
-        sheetBody.addView(appScroll, new LinearLayout.LayoutParams(
+        pageStack.addView(appScroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // Page 1: "游戏伴侣", an in-console document reader (same white sheet, so it stays above
+        // any dual-screen game window on the lower display). Right-hand tab next to 全部应用.
+        companion = new CompanionPanel(wc, app, new CompanionPanel.Listener() {
+            @Override public void onExitCompanion() {
+                showPage(PAGE_APPS);
+            }
+
+            @Override public void onOpenStorageSettings() {
+                if (listener != null) listener.onOpenStorageSettings();
+            }
+
+            @Override public void onHeaderChanged() {
+                if (page == PAGE_COMPANION) rebuildMenu();
+            }
+
+            @Override public void onRequestFullscreen() {
+                enterFullscreen();
+            }
+        });
+        pageStack.addView(companion, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        sheetBody.addView(pageStack, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        try {
+            IntentFilter sf = new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            sf.addAction(Intent.ACTION_DREAMING_STARTED);
+            if (Build.VERSION.SDK_INT >= 33) {
+                wc.registerReceiver(sleepReceiver, sf, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                wc.registerReceiver(sleepReceiver, sf);
+            }
+        } catch (Throwable ignored) { }
 
         addView(card, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
@@ -670,86 +758,366 @@ public class ShadePanel extends FrameLayout {
         }
     }
 
-    // ------------------------------------------------------------------ category menu (RetroidLauncher style)
+    // ------------------------------------------------------------------ header row: title + order menu
 
-    /** Capsule tab bar: L1 · 全部 / 游戏 / 模拟器 / 系统应用 · R1, plus an A/Z order button. */
+    /**
+     * Header row: the two peer tabs (drawn by {@link StickyTabsView} so the teal pill can slide
+     * and stretch between them) plus the right-hand controls of the active tab.
+     */
     private void rebuildMenu() {
         if (menuRow == null) return;
-        menuRow.removeAllViews();
-        final Prefs p = new Prefs(app);
-        final String cat = p.category();
-        for (int i = 0; i < AppCatalog.CAT_VALUES.length; i++) {
-            final String c = AppCatalog.CAT_VALUES[i];
-            boolean on = c.equals(cat);
-            TextView tv = new TextView(wc);
-            tv.setText(AppCatalog.CAT_LABELS[i]);
-            tv.setGravity(Gravity.CENTER);
-            tv.setTextSize(13.5f);
-            tv.setSingleLine(true);
-            tv.setTextColor(on ? 0xFFFFFFFF : TEXT_SUB);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(Util.dp(wc, 17));
-            bg.setColor(on ? ACCENT : SURFACE_IDLE);
-            bg.setStroke(Math.max(1, Util.dp(wc, 1)), on ? 0xFF7FD3C7 : STROKE_IDLE);
-            tv.setBackground(bg);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Util.dp(wc, 34), 1f);
-            lp.setMarginStart(Util.dp(wc, 4));
-            lp.setMarginEnd(Util.dp(wc, 4));
-            tv.setClickable(true);
-            tv.setOnClickListener(v -> setCategory(c));
-            menuRow.addView(tv, lp);
+        if (tabs == null) {
+            tabs = new StickyTabsView(wc);
+            tabs.setOnTabClickListener(this::onTabClicked);
+            menuRow.addView(tabs, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, Util.dp(wc, 30)));
         }
-        TextView sort = new TextView(wc);
-        sort.setText("排序：" + AppCatalog.sortShort(p.sortMode()) + " ▾");
-        sort.setTextColor(TEXT_MAIN);
-        sort.setTextSize(12.5f);
-        sort.setGravity(Gravity.CENTER);
-        sort.setSingleLine(true);
-        GradientDrawable sbg = new GradientDrawable();
-        sbg.setCornerRadius(Util.dp(wc, 17));
-        sbg.setColor(0xFFFFFFFF);
-        sbg.setStroke(Math.max(1, Util.dp(wc, 1)), STROKE_IDLE);
-        sort.setBackground(sbg);
-        int sp = Util.dp(wc, 12);
-        sort.setPadding(sp, 0, sp, 0);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, Util.dp(wc, 34));
-        slp.setMarginStart(Util.dp(wc, 8));
-        sort.setClickable(true);
-        sort.setOnClickListener(v -> toggleSortMenu());
-        menuRow.addView(sort, slp);
+        if (pageAnimator == null || !pageAnimator.isRunning()) {
+                // Only snap the pill when the pages actually rest on the logical tab; while a
+                // switch is being prepared (commitPageState before animatePageTo) or a drag is
+                // in progress, the pill follows the page position from layoutPages() instead.
+                float targetP = page == PAGE_COMPANION ? 1f : 0f;
+                if (!consoleAttached || Math.abs(pageProgress - targetP) < 0.01f) {
+                    tabs.setProgress(targetP);
+                }
+            }
+        if (ctxHost == null) {
+            ctxHost = new LinearLayout(wc);
+            ctxHost.setOrientation(LinearLayout.HORIZONTAL);
+            ctxHost.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, Util.dp(wc, 30), 1f);
+            lp.setMarginStart(Util.dp(wc, 8));
+            menuRow.addView(ctxHost, lp);
+        }
+        rebuildHeaderRight();
     }
 
-    private TextView menuHint(String text) {
+    /** Tap on a header tab: switch page, or on the already-active 游戏伴侣 tab go to its home. */
+    private void onTabClicked(int idx) {
+        if (idx == PAGE_COMPANION) {
+            if (page == PAGE_COMPANION) {
+                if (companion != null) companion.goHome();   // second tap: back to companion home
+            } else {
+                showPage(PAGE_COMPANION);
+            }
+        } else {
+            showPage(PAGE_APPS);
+        }
+    }
+
+    /** Rebuilds only the right-hand controls for the current tab (tabs themselves stay put). */
+    private void rebuildHeaderRight() {
+        if (ctxHost == null) return;
+        ctxHost.removeAllViews();
+        final boolean compPage = page == PAGE_COMPANION;
+        if (compPage && companion != null) {
+            // Right-hand side: this companion screen's own compact controls
+            // (浏览文件 / path + ‹ / file name + ‹ + A- A+ / 全屏).
+            companion.bindHeaderControls(ctxHost);
+            return;
+        }
+        ctxHost.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        final Prefs p = new Prefs(app);
+        TextView sort = tabPill("排序：" + AppCatalog.sortShort(p.sortMode()) + " ▾", false);
+        sort.setBackground(strokePill(0xFFFFFFFF, STROKE_IDLE, 15));
+        sort.setOnClickListener(v -> toggleSortMenu());
+        ctxHost.addView(sort, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, Util.dp(wc, 30)));
+    }
+
+    /** Right-hand controls fade back in after a tab switch while the pages are sliding. */
+    private void rebuildHeaderRightFade() {
+        rebuildHeaderRight();
+        if (ctxHost != null) {
+            ctxHost.setTranslationX(0f);
+            ctxHost.setAlpha(0f);
+            ctxHost.animate().alpha(1f).setDuration(170).start();
+        }
+    }
+
+    /** Tab pill: filled teal when selected, soft grey when not. */
+    private TextView tabPill(String text, boolean active) {
         TextView tv = new TextView(wc);
         tv.setText(text);
-        tv.setTextColor(TEXT_SUB);
-        tv.setTextSize(10.5f);
+        tv.setTextSize(12.5f);
+        tv.setTextColor(active ? 0xFFFFFFFF : TEXT_MAIN);
         tv.setGravity(Gravity.CENTER);
         tv.setSingleLine(true);
-        tv.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, Util.dp(wc, 26)));
+        tv.setIncludeFontPadding(false);
+        tv.getPaint().setFakeBoldText(active);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(Util.dp(wc, 15));
+        bg.setColor(active ? ACCENT : SURFACE_IDLE);
+        tv.setBackground(bg);
+        int px = Util.dp(wc, 12);
+        tv.setPadding(px, 0, px, 0);
+        tv.setClickable(true);
         return tv;
     }
 
-    private void setCategory(String cat) {
-        new Prefs(app).setCategory(cat);
-        expanded = false;
-        focusIndex = 0;
-        closeSortMenu();
-        rebuildMenu();
-        buildAppsPage();
+    private GradientDrawable strokePill(int fill, int stroke, int radiusDp) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(Util.dp(wc, radiusDp));
+        bg.setColor(fill);
+        bg.setStroke(Math.max(1, Util.dp(wc, 1)), stroke);
+        return bg;
     }
 
-    /** L1 / R1: previous / next category capsule. */
-    private void cycleCategory(int dir) {
-        String cur = new Prefs(app).category();
-        int idx = 0;
-        for (int i = 0; i < AppCatalog.CAT_VALUES.length; i++) {
-            if (AppCatalog.CAT_VALUES[i].equals(cur)) idx = i;
+    // ------------------------------------------------------------------ pages: 全部应用 / 游戏伴侣
+
+    /** Switches between the two peer tabs (animated slide) without discarding either tab's state. */
+    private void showPage(int target) {
+        if (target == page) return;
+        commitPageState(target);
+        float targetP = target == PAGE_COMPANION ? 1f : 0f;
+        if (!consoleAttached || pageStack == null || pageStack.getWidth() <= 0) {
+            settlePage(targetP);
+        } else {
+            animatePageTo(targetP);
         }
-        idx = (idx + dir + AppCatalog.CAT_VALUES.length) % AppCatalog.CAT_VALUES.length;
-        setCategory(AppCatalog.CAT_VALUES[idx]);
+    }
+
+    /** Applies the logical page switch (side effects) before its slide animation runs. */
+    private void commitPageState(int target) {
+        closeSortMenu();
+        closeTargetChooser();
+        int from = page;
+        if (from == PAGE_COMPANION && companion != null) companion.onPageHidden();
+        page = target;
+        if (target == PAGE_COMPANION && companion != null) {
+            companion.onConsoleShown();
+        } else if (target == PAGE_APPS) {
+            expanded = false;
+            focusIndex = 0;
+            buildAppsPage();
+        }
+        rebuildHeaderRightFade();
+    }
+
+    /**
+     * Positions both pages for horizontal progress p (0 = 全部应用, 1 = 游戏伴侣). Values slightly
+     * outside 0..1 are allowed while finger-dragging past an edge (rubber band).
+     */
+    private void layoutPages(float p) {
+        pageProgress = p;
+        if (pageStack == null) return;
+        int w = pageStack.getWidth();
+        boolean compVis = p > 0.0005f;
+        boolean appsVis = p < 0.9995f;
+        if (companion != null) {
+            companion.setVisibility(compVis ? View.VISIBLE : View.INVISIBLE);
+            if (w > 0) companion.setTranslationX((1f - p) * w);
+        }
+        if (appScroll != null) {
+            appScroll.setVisibility(appsVis ? View.VISIBLE : View.INVISIBLE);
+            if (w > 0) appScroll.setTranslationX(-p * w);
+        }
+        if (tabs != null) tabs.setProgress(Math.max(0f, Math.min(1f, p)));
+    }
+
+    /** Snaps the pages to a resting position (no animation). */
+    private void settlePage(float p) {
+        cancelPageAnim();
+        layoutPages(p);
+    }
+
+    private void animatePageTo(final float targetP) {
+        cancelPageAnim();
+        final float start = pageProgress;
+        if (Math.abs(start - targetP) < 0.001f) {
+            settlePage(targetP);
+            return;
+        }
+        float dist = Math.min(1f, Math.abs(targetP - Math.max(0f, Math.min(1f, start))));
+        ValueAnimator a = ValueAnimator.ofFloat(start, targetP);
+        a.setDuration((long) (190 + 110 * dist));
+        a.setInterpolator(new PathInterpolator(0.2f, 0.0f, 0.15f, 1f));
+        a.addUpdateListener(anim -> layoutPages((float) anim.getAnimatedValue()));
+        a.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                if (pageAnimator == animation) {
+                    pageAnimator = null;
+                    settlePage(targetP);
+                }
+            }
+        });
+        pageAnimator = a;
+        a.start();
+    }
+
+    private void cancelPageAnim() {
+        if (pageAnimator != null) {
+            ValueAnimator a = pageAnimator;
+            pageAnimator = null;
+            a.cancel();
+        }
+    }
+
+    // ------------------------------------------------------------------ full-screen reading
+
+    /** Reader header "全屏" button: expand the open document to the whole lower display. */
+    private void enterFullscreen() {
+        if (fullscreen) return;
+        if (companion == null || !companion.isReaderOpen()) return;
+        fullscreen = true;
+        applyFullscreenChrome(true);
+        showFullscreenHint("从屏幕左 / 右边缘向内滑动可退出全屏");
+        updateGestureExclusion();
+    }
+
+    private void exitFullscreen() {
+        if (!fullscreen) return;
+        fullscreen = false;
+        applyFullscreenChrome(false);
+        hideFullscreenHintNow();
+        updateGestureExclusion();
+    }
+
+    /** Switches the sheet between the normal framed layout and edge-to-edge full-screen reading. */
+    private void applyFullscreenChrome(boolean fs) {
+        if (card != null) {
+            int px = fs ? 0 : cardPadXPx;
+            card.setPadding(px, fs ? 0 : Util.dp(wc, 6), px, 0);
+        }
+        if (topBar != null) topBar.setVisibility(fs ? View.GONE : View.VISIBLE);
+        if (menuRow != null) menuRow.setVisibility(fs ? View.GONE : View.VISIBLE);
+        if (sheetBody != null) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) sheetBody.getLayoutParams();
+            int m = fs ? 0 : Util.dp(wc, CARD_MARGIN_X_DP);
+            lp.setMarginStart(m);
+            lp.setMarginEnd(m);
+            lp.topMargin = fs ? 0 : Util.dp(wc, 2);
+            lp.bottomMargin = fs ? 0 : Util.dp(wc, 6);
+            sheetBody.setLayoutParams(lp);
+            int ip = fs ? 0 : Util.dp(wc, INNER_PAD_X_DP);
+            // Keep a hair of bottom padding in full-screen so the PDF page bar's rounded pills
+            // are not clipped by the screen edge.
+            sheetBody.setPadding(ip, fs ? 0 : Util.dp(wc, 6), ip, Util.dp(wc, 6));
+            sheetRadiusPx = fs ? 0f : Util.dp(wc, Math.round(CARD_RADIUS_DP));
+            GradientDrawable bg;
+            if (fs) {
+                bg = new GradientDrawable();
+                bg.setColor(0xFFFFFFFF);
+                bg.setCornerRadius(0f);
+            } else {
+                bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, SHEET_COLORS);
+                bg.setCornerRadius(sheetRadiusPx);
+                bg.setStroke(Math.max(1, Util.dp(wc, 1)), SHEET_BORDER);
+            }
+            sheetBody.setBackground(bg);
+            sheetBody.setElevation(fs ? 0f : Util.dp(wc, 3));
+            sheetBody.invalidateOutline();
+        }
+        if (companion != null) companion.setFullscreenChrome(fs);
+    }
+
+    private final Runnable hideFsHintRunnable = new Runnable() {
+        @Override public void run() {
+            if (fsHint == null) return;
+            fsHint.animate().cancel();
+            fsHint.animate().alpha(0f).setDuration(260).withEndAction(() -> {
+                if (fsHint != null) fsHint.setVisibility(View.GONE);
+            }).start();
+        }
+    };
+
+    private void showFullscreenHint(String text) {
+        if (fsHint == null) {
+            fsHint = new TextView(wc);
+            fsHint.setTextColor(0xFFFFFFFF);
+            fsHint.setTextSize(12.5f);
+            fsHint.setGravity(Gravity.CENTER);
+            fsHint.setSingleLine(true);
+            fsHint.setIncludeFontPadding(false);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xCC1F252B);
+            bg.setCornerRadius(Util.dp(wc, 16));
+            fsHint.setBackground(bg);
+            int ph = Util.dp(wc, 14), pv = Util.dp(wc, 8);
+            fsHint.setPadding(ph, pv, ph, pv);
+            fsHint.setElevation(Util.dp(wc, 4));
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.topMargin = Util.dp(wc, 14);
+            addView(fsHint, lp);
+        }
+        fsHint.animate().cancel();
+        fsHint.setText(text);
+        fsHint.setAlpha(1f);
+        fsHint.setVisibility(View.VISIBLE);
+        main.removeCallbacks(hideFsHintRunnable);
+        main.postDelayed(hideFsHintRunnable, FS_HINT_MS);
+    }
+
+    private void hideFullscreenHintNow() {
+        main.removeCallbacks(hideFsHintRunnable);
+        if (fsHint != null) {
+            fsHint.animate().cancel();
+            fsHint.setVisibility(View.GONE);
+        }
+    }
+
+    /**
+     * While reading full-screen, ask the system's edge-back gesture not to steal touches that
+     * start on the left / right screen edges, so an inward swipe from either edge reliably
+     * reaches this panel and exits full-screen.
+     */
+    private void updateGestureExclusion() {
+        if (Build.VERSION.SDK_INT < 29) return;
+        try {
+            if (!fullscreen) {
+                setSystemGestureExclusionRects(Collections.emptyList());
+                return;
+            }
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) {
+                if (consoleAttached) post(this::updateGestureExclusion);
+                return;
+            }
+            int ew = Util.dp(wc, 30);
+            List<Rect> rs = new ArrayList<>();
+            rs.add(new Rect(0, 0, ew, h));
+            rs.add(new Rect(w - ew, 0, w, h));
+            setSystemGestureExclusionRects(rs);
+        } catch (Throwable ignored) { }
+    }
+
+    /** True when keeping the cached panel is worthwhile (an open companion document). */
+    public boolean hasCompanionSession() {
+        return companion != null && companion.hasSession();
+    }
+
+    /**
+     * Ends the companion session: closes the open document and returns to the 全部应用 tab.
+     * Called after a long untouched idle with the console closed, on screen off / standby.
+     */
+    private void resetCompanionSession() {
+        main.removeCallbacks(companionIdleReset);
+        boolean dirty = page == PAGE_COMPANION || fullscreen || (companion != null && companion.hasSession());
+        if (!dirty) return;
+        if (fullscreen) {
+            fullscreen = false;
+            applyFullscreenChrome(false);
+            hideFullscreenHintNow();
+            updateGestureExclusion();
+        }
+        cancelPageAnim();
+        page = PAGE_APPS;
+        if (companion != null) companion.resetSession();
+        if (consoleAttached) {
+            settlePage(0f);
+            expanded = false;
+            focusIndex = 0;
+            rebuildMenu();
+            buildAppsPage();
+        }
+    }
+
+    /** Called by GestureService when the black-screen standby starts. */
+    public void resetCompanionForStandby() {
+        main.post(this::resetCompanionSession);
     }
 
     // ------------------------------------------------------------------ sort radio menu (口袋掌游 style)
@@ -815,7 +1183,7 @@ public class ShadePanel extends FrameLayout {
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
                 Util.dp(wc, 240), FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.END);
-        blp.topMargin = Util.dp(wc, 72);
+        blp.topMargin = Util.dp(wc, 90);
         blp.setMarginEnd(Util.dp(wc, 18));
         overlay.addView(box, blp);
         addView(overlay, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -970,12 +1338,12 @@ public class ShadePanel extends FrameLayout {
         focusCells.clear();
         dragTarget = null;
         final Prefs p = new Prefs(app);
-        List<AppCatalog.Item> items = AppCatalog.filter(AppCatalog.load(app, p), p.category());
+        List<AppCatalog.Item> items = AppCatalog.load(app, p);
         PackageManager pm = app.getPackageManager();
         if (items.isEmpty()) {
             focusIndex = -1;
             TextView hint = new TextView(wc);
-            hint.setText("该分类下暂无应用，点上面的分类切换");
+            hint.setText("没有可启动的应用");
             hint.setTextColor(TEXT_SUB);
             hint.setTextSize(12.5f);
             hint.setPadding(Util.dp(wc, 4), Util.dp(wc, 14), Util.dp(wc, 4), Util.dp(wc, 8));
@@ -1059,6 +1427,7 @@ public class ShadePanel extends FrameLayout {
         card.setOnLongClickListener(v -> {
             if (customSort) {
                 // Long-press drags an icon onto another one; the new order is persisted immediately.
+                appDragging = true;
                 v.startDragAndDrop(ClipData.newPlainText("duo_app", comp),
                         new View.DragShadowBuilder(v), comp, 0);
             } else {
@@ -1093,6 +1462,7 @@ public class ShadePanel extends FrameLayout {
             }
             case DragEvent.ACTION_DRAG_ENDED:
                 dragTarget = null;
+                appDragging = false;
                 updateFocus();
                 return true;
             default:
@@ -1226,14 +1596,34 @@ public class ShadePanel extends FrameLayout {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        consoleAttached = true;
+        lastTouchAt = SystemClock.uptimeMillis();
+        main.removeCallbacks(companionIdleReset);
         closeSortMenu();
-        // The panel view is cached and reused, so an "更多" expansion from the previous visit
-        // must not survive: every pull-down starts from the compact 3-row grid again.
+        cancelPageAnim();
+        horizActive = false;
+        horizTrack = false;
+        collapseActive = false;
+        swipeTrack = false;
+        edgeTrack = false;
+        edgeActive = false;
+        // The panel view is cached and reused: the grid always starts from the compact 3-row
+        // layout again, while the selected tab and (on the companion tab) the open document are
+        // kept until a long idle or device sleep ends the session. A full-screen document stays
+        // full-screen across collapses as long as the document was not closed.
         expanded = false;
         focusIndex = 0;
+        if (fullscreen && (companion == null || !companion.isReaderOpen())) fullscreen = false;
+        applyFullscreenChrome(fullscreen);
         updateClock();
+        if (page == PAGE_COMPANION && companion != null) companion.onConsoleShown();
         rebuildMenu();
         buildAppsPage();
+        settlePage(page == PAGE_COMPANION ? 1f : 0f);
+        if (fullscreen) {
+            if (fsHint != null) fsHint.setVisibility(View.GONE);
+            post(this::updateGestureExclusion);
+        }
         main.removeCallbacks(ticker);
         main.postDelayed(ticker, 15000);
         statusEnabled = new Prefs(app).panelStatusEnabled();
@@ -1258,17 +1648,60 @@ public class ShadePanel extends FrameLayout {
 
     @Override
     protected void onDetachedFromWindow() {
+        consoleAttached = false;
         closeSortMenu();
+        cancelPageAnim();
+        main.removeCallbacks(hideFsHintRunnable);
+        if (vt != null) { vt.recycle(); vt = null; }
         main.removeCallbacks(ticker);
         main.removeCallbacks(statusTicker);
+        // Console collapsed: remember the reading position but keep the document loaded so the
+        // next pull-down resumes exactly where it was (full-screen state included). A long
+        // untouched idle ends the session and drops back to the plain 全部应用 tab.
+        if (companion != null) companion.onConsoleHidden();
+        main.removeCallbacks(companionIdleReset);
+        long due = lastTouchAt + COMPANION_IDLE_MS;
+        main.postDelayed(companionIdleReset, Math.max(0L, due - SystemClock.uptimeMillis()));
         try { wc.unregisterReceiver(batteryReceiver); } catch (Throwable ignored) { }
         super.onDetachedFromWindow();
     }
 
+    private static final float SWIPE_PAGE_START = 14f;   // dp of horizontal travel before tracking
+    private static final float SWIPE_PAGE_COMMIT = 56f;  // dp needed on release to switch tabs
+    private boolean horizTrack = false;
+    private boolean horizActive = false;
+    private float dragBaseP = 0f;
+
+    // full-screen exit: inward swipe starting at the left / right screen edge
+    private int edgeDir = 0;          // +1 = from left edge (swipe right), -1 = from right edge
+    private boolean edgeTrack = false;
+    private boolean edgeActive = false;
+    private boolean edgeDone = false;
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev != null) {
+            int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) {
+                lastTouchAt = SystemClock.uptimeMillis();
+                if (vt == null) vt = VelocityTracker.obtain(); else vt.clear();
+                vt.addMovement(ev);
+            } else if (vt != null) {
+                vt.addMovement(ev);
+            }
+        }
+        boolean r = super.dispatchTouchEvent(ev);
+        if (ev != null && (ev.getActionMasked() == MotionEvent.ACTION_UP
+                || ev.getActionMasked() == MotionEvent.ACTION_CANCEL)) {
+            if (vt != null) { vt.recycle(); vt = null; }
+        }
+        return r;
+    }
+
     /**
-     * Follow-finger swipe-up collapse: a vertical drag that starts in the lower part of the panel
-     * shrinks the revealed region upward with the finger (progress p = 1 - dy/height, anchored at
-     * the finger's x), and on release either finishes collapsing or springs back to full screen.
+     * Follow-finger gestures: swipe-up collapse from the bottom strip; horizontal page drag
+     * between 全部应用 / 游戏伴侣 (pages follow the finger, then settle with an animation); and,
+     * in full-screen reading, an inward swipe from the left / right edge to leave full-screen.
      */
     @Override
     public boolean onInterceptTouchEvent(MotionEvent ev) {
@@ -1278,15 +1711,56 @@ public class ShadePanel extends FrameLayout {
                 swipeDownY = ev.getY();
                 swipeDownTime = SystemClock.uptimeMillis();
                 collapseActive = false;
+                horizActive = false;
+                edgeTrack = false;
+                edgeActive = false;
+                edgeDone = false;
+                edgeDir = 0;
+                dragBaseP = pageProgress;
                 // Only a swipe-up starting in the bottom strip retracts the whole console,
                 // in every state (collapsed, expanded, drag-to-reorder). Everywhere else the
                 // gesture belongs to the grid (scroll / drag / tap), never to the collapse.
                 int h = getHeight();
                 int bottomZone = Math.max(Util.dp(wc, 64), (int) (h * 0.09f));
                 swipeTrack = sortMenu == null && h > 0 && swipeDownY >= h - bottomZone;
+                // In full-screen reading, a touch starting on the left / right edge may be an
+                // inward swipe that leaves full-screen.
+                int wpx = getWidth();
+                if (fullscreen && wpx > 0) {
+                    float zone = Util.dp(wc, 30);
+                    if (swipeDownX <= zone) { edgeDir = 1; edgeTrack = true; }
+                    else if (swipeDownX >= wpx - zone) { edgeDir = -1; edgeTrack = true; }
+                }
+                // A horizontal drag slides between the 全部应用 / 游戏伴侣 pages (not in full-screen).
+                horizTrack = !fullscreen && sortMenu == null && targetChooser == null && !appDragging
+                        && pageAnimator == null;
                 return false;
 
             case MotionEvent.ACTION_MOVE:
+                if (edgeTrack && fullscreen) {
+                    float edx = (ev.getX() - swipeDownX) * edgeDir;
+                    float edy = Math.abs(ev.getY() - swipeDownY);
+                    if (edx > Util.dp(wc, 12) && edx > edy * 1.4f) {
+                        edgeTrack = false;
+                        edgeActive = true;
+                        swipeTrack = false;
+                        horizTrack = false;
+                        return true;
+                    }
+                }
+                if (horizTrack && !collapseActive) {
+                    float hdx = ev.getX() - swipeDownX;
+                    float hdy = ev.getY() - swipeDownY;
+                    if (Math.abs(hdx) > Util.dp(wc, (int) SWIPE_PAGE_START)
+                            && Math.abs(hdx) > Math.abs(hdy) * 1.5f) {
+                        horizTrack = false;
+                        horizActive = true;
+                        swipeTrack = false;
+                        cancelPageAnim();
+                        dragBaseP = pageProgress;
+                        return true;
+                    }
+                }
                 if (swipeTrack) {
                     float dy = swipeDownY - ev.getY();
                     float dx = Math.abs(ev.getX() - swipeDownX);
@@ -1307,6 +1781,8 @@ public class ShadePanel extends FrameLayout {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 swipeTrack = false;
+                horizTrack = false;
+                edgeTrack = false;
                 return false;
 
             default:
@@ -1316,6 +1792,72 @@ public class ShadePanel extends FrameLayout {
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
+        if (edgeActive) {
+            int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_MOVE) {
+                float edx = (ev.getX() - swipeDownX) * edgeDir;
+                if (!edgeDone && edx >= Util.dp(wc, 52)) {
+                    edgeDone = true;
+                    exitFullscreen();
+                }
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                edgeActive = false;
+                edgeDone = false;
+            }
+            return true;
+        }
+        if (horizActive) {
+            int act = ev.getActionMasked();
+            final int pw = pageStack != null ? pageStack.getWidth() : 0;
+            if (act == MotionEvent.ACTION_MOVE) {
+                if (pw > 0) {
+                    float dx = ev.getX() - swipeDownX;
+                    float np = dragBaseP - dx / (float) pw;
+                    if (np < 0f) np *= 0.22f;                 // rubber band past the left page
+                    else if (np > 1f) np = 1f + (np - 1f) * 0.22f;  // past the right page
+                    layoutPages(np);
+                }
+                return true;
+            }
+            if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                horizActive = false;
+                float dx = ev.getX() - swipeDownX;
+                float vx = 0f;
+                if (vt != null) {
+                    vt.computeCurrentVelocity(1000);
+                    vx = vt.getXVelocity();
+                }
+                float raw = pageProgress;
+                float base = Math.max(0f, Math.min(1f, dragBaseP));
+                float travel = raw - base;
+                float density = wc.getResources().getDisplayMetrics().density;
+                int desired;
+                if (raw <= -0.01f) {
+                    desired = PAGE_APPS;                      // pulled past the left edge: spring back
+                } else if (raw >= 1.01f) {
+                    desired = PAGE_COMPANION;                 // pulled past the right edge: spring back
+                } else if (travel <= -0.28f) {
+                    desired = PAGE_APPS;                      // dragged far enough to the right
+                } else if (travel >= 0.28f) {
+                    desired = PAGE_COMPANION;                 // dragged far enough to the left
+                } else if (Math.abs(travel) < 0.001f) {
+                    desired = page;
+                } else {
+                    desired = raw > 0.5f ? PAGE_COMPANION : PAGE_APPS;
+                }
+                // A quick flick switches even before a third of the page has travelled.
+                if (act == MotionEvent.ACTION_UP) {
+                    float fling = 340f * density;
+                    if (vx > fling) desired = PAGE_APPS;
+                    else if (vx < -fling) desired = PAGE_COMPANION;
+                }
+                if (act == MotionEvent.ACTION_CANCEL) desired = page;
+                if (desired != page) commitPageState(desired);
+                animatePageTo(desired == PAGE_COMPANION ? 1f : 0f);
+                return true;
+            }
+            return true;
+        }
         if (!collapseActive) return super.onTouchEvent(ev);
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_MOVE: {

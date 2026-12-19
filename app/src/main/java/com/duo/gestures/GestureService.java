@@ -766,7 +766,7 @@ public class GestureService extends AccessibilityService {
     /** Signature of the user-configurable panel content; a mismatch rebuilds the cached panel. */
     private String shadeConfigKey() {
         Prefs p = new Prefs(this);
-        return p.shortcuts() + "|" + p.panelStatusEnabled() + "|" + p.category()
+        return p.shortcuts() + "|" + p.panelStatusEnabled()
                 + "|" + p.sortMode() + "|" + p.customOrder() + "|" + p.appStatsKey()
                 + "|" + p.dualScreenKey();
     }
@@ -839,7 +839,10 @@ public class GestureService extends AccessibilityService {
 
             String key = shadeConfigKey();
             ShadePanel panel = cachedShade;
-            if (panel == null || !key.equals(cachedShadeKey)) {
+            // A cached panel with an open companion document is reused even if the grid config
+            // changed (onAttachedToWindow rebuilds the grid from the current prefs), so the
+            // document the user was reading is never thrown away by an unrelated prefs change.
+            if (panel == null || (!key.equals(cachedShadeKey) && !panel.hasCompanionSession())) {
                 panel = buildShadePanel(wc);
             }
 
@@ -854,6 +857,9 @@ public class GestureService extends AccessibilityService {
                     // and BACK is forwarded to the panel to close it.
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                             | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            // The companion reader hosts a WebView (HTML documents); overlay windows
+                            // added through WindowManager are software-drawn unless this flag is set.
+                            | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
                             | (p < 0.999f ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0),
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.START;
@@ -868,6 +874,7 @@ public class GestureService extends AccessibilityService {
             rememberFocusDisplay();
             return true;
         } catch (Throwable t) {
+            android.util.Log.e("DuoGestures", "attachShade failed", t);
             shadePanel = null;
             shadeWm = null;
             return false;
@@ -908,6 +915,26 @@ public class GestureService extends AccessibilityService {
                         } else {
                             try {
                                 Intent i = new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS");
+                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                startActivity(i);
+                            } catch (Throwable ignored) { }
+                        }
+                    });
+                }
+
+                @Override public void onOpenStorageSettings() {
+                    hideShade();
+                    Bg.post(() -> {
+                        if (ShizukuExec.hasPermission()) {
+                            clearLowerPresentationBlocker(getPackageName());
+                            ShizukuExec.exec(
+                                    "am start --display " + Prefs.LOWER_DISPLAY
+                                            + " -a android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION"
+                                            + " -d package:" + getPackageName(), 8000);
+                        } else {
+                            try {
+                                Intent i = new Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION");
+                                i.setData(android.net.Uri.parse("package:" + getPackageName()));
                                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                                 startActivity(i);
                             } catch (Throwable ignored) { }
@@ -1704,6 +1731,9 @@ public class GestureService extends AccessibilityService {
         }
         if (!any) return;
         blackoutActive = true;
+        // Black-screen standby counts as "待机": end any open companion document session.
+        ShadePanel cached = cachedShade;
+        if (cached != null) cached.resetCompanionForStandby();
         if (blackoutReceiver == null) {
             blackoutReceiver = new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
