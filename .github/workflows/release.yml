@@ -1,0 +1,63 @@
+name: Release
+
+# Builds the release APK and attaches it to the GitHub Release for the pushed tag.
+# Triggered automatically when a tag matching v* is pushed (e.g. v1.3.1).
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g. v1.3.1)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build release APK
+        working-directory: .
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -z "$TAG" ] || [ "$TAG" = "refs/tags" ]; then TAG="${{ github.event.inputs.tag }}"; fi
+          mkdir -p apk
+          cp app/build/outputs/apk/release/app-release.apk "apk/DuoGestures-${TAG}.apk"
+          ls -la apk/
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: "${{ github.event.inputs.tag || github.ref_name }} · DuoCon 双屏助手大更新"
+          body: |
+            ## 更新内容
+
+            - 控制台改版为 4 标签页
+            - 新增「最近应用」页面
+            - 快捷控制支持媒体播放控制与音量调节
+            - 新增「屏幕助手」与「攻略助手」
+            - 手势条优化（底部热区 12dp，去除多余成功提示）
+            - 所有页面顶部下拉均可进入快捷控制
+            - 页面切换改为淡入淡出，修复滑动跳帧与边界越界问题
+          files: apk/*.apk
+          generate_release_notes: false
