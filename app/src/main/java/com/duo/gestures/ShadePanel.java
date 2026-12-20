@@ -26,6 +26,8 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.media.AudioManager;
+import android.media.AudioPlaybackConfiguration;
 import android.text.TextUtils;
 import android.view.DragEvent;
 import android.view.Gravity;
@@ -35,12 +37,15 @@ import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -75,12 +80,24 @@ public class ShadePanel extends FrameLayout {
         void onCollapseMove(float p, float x);
         /** Released the swipe-up drag; dismiss = true finishes collapsing to closed. */
         void onCollapseRelease(float p, float x, boolean dismiss);
+        /**
+         * An HTML document input wants / no longer wants text entry. The host shows or removes a
+         * small focusable input window on the lower display while true.
+         */
+        void onConsoleImeFocus(boolean focused, String value, String hint, int topPx);
+        /** 分屏助手: move the hardware input focus to the requested display. */
+        void onConsoleFocusDisplay(int displayId);
+        /** 分屏助手 changed screens and moved input focus; remember it for when the console closes. */
+        void onConsoleRememberFocus(int displayId);
+        /** 分屏助手 moved an app and wants the console to hide, leaving focus on focusDisplay. */
+        void onHideConsoleRequested(int focusDisplay);
     }
 
-    /** App shortcuts per row. */
-    private static final int APP_COLS = 5;
-    /** Collapsed panel shows 15 cells: 14 apps + the "展开更多" cell. */
-    private static final int COLLAPSED_CELLS = 15;
+    /** Design card width (dp) at 100% scale; rows and columns adapt to the real screen size. */
+    private static final float BASE_CARD_DP = 110.0f;
+    /** User adjustable card scale bounds. */
+    private static final float MIN_CARD_SCALE = 0.70f;
+    private static final float MAX_CARD_SCALE = 1.40f;
 
     /** Corner radius of the sheet while it is being pulled down / dismissed (matches the system shade). */
     private static final float SHEET_RADIUS_DP = 30f;
@@ -114,11 +131,6 @@ public class ShadePanel extends FrameLayout {
     private static final int ACCENT = 0xFF2AA79B;
     private static final int ACCENT_DEEP = 0xFF12857B;
     private static final int ACCENT_SOFT = 0x3322A699;
-    /**
-     * Every row of the collapsed grid must be fully visible, so the tile height is capped by the
-     * height left over after the status strip, the category row, the launch bar and the row gaps.
-     */
-    private static final int VISIBLE_ROWS = 3;
     /** Fixed vertical chrome in dp: card top padding, status row, category row, launch bar, page padding. */
     private static final int CHROME_DP = 6 + 38 + 2 + 32 + 2 + 6 + 6 + 12;
     /** Vertical gap between grid rows, dp. */
@@ -132,11 +144,13 @@ public class ShadePanel extends FrameLayout {
     private LinearLayout appsPage;
     private LinearLayout topBar, timeBox, menuRow;
     private ScrollView appScroll;
+    /** Recent apps page (tab 0): a compact list of the most recently used apps. */
+    private View recentAppsView;
     /** Both tabs live in this overlapping stack so a page switch can slide them horizontally. */
     private FrameLayout pageStack;
     private StickyTabsView tabs;
     private LinearLayout ctxHost;
-    private float pageProgress = 0f;           // 0 = 全部应用 fully shown, 1 = 文档助手 fully shown
+    private float pageProgress = 0f;           // 0 = 最近应用, 1 = 所有应用, 2 = 屏幕助手, 3 = 攻略助手
     private ValueAnimator pageAnimator;
     private VelocityTracker vt;
     private int cardPadXPx;
@@ -145,13 +159,74 @@ public class ShadePanel extends FrameLayout {
     private boolean fullscreen = false;
     private TextView fsHint;
     private static final long FS_HINT_MS = 2800;
-    /** In-console document reader ("文档助手"), a peer tab of the app grid. */
+    /** In-console document reader ("攻略助手"), a peer tab of the app grid. */
     private CompanionPanel companion;
+    /** Screen / app routing / output-device helpers ("分屏助手"), the second peer tab. */
+    private ScreenPanel screen;
 
-    // Two peer tabs in the header row: 0 = 全部应用 (app grid), 1 = 文档助手 (document reader).
-    private static final int PAGE_APPS = 0;
-    private static final int PAGE_COMPANION = 1;
-    private int page = PAGE_APPS;
+    // Second pull-down quick controls: brightness (双屏 / 上屏 / 下屏), volume + mute,
+    // media transport and sound-output device selection.
+    private FrameLayout quickRoot;
+    private VerticalSliderView quickBrightBoth, quickBrightUp, quickBrightLow, quickVolSlider;
+    private VerticalSliderView quickVolUpSlider, quickVolLowSlider;
+    private TextView quickVolUpVal, quickVolLowVal, quickVolGlobalVal;
+    private TextView quickBrightBothVal, quickBrightUpVal, quickBrightLowVal;
+    private TextView quickVolVal, quickVolMute, quickVolWarn;
+    private TextView quickMediaTitle, quickMediaSub, quickMediaState, quickMediaPlay;
+    private TextView quickTransportPlay, quickTransportPause;
+    private LinearLayout quickShizukuBanner;
+    private LinearLayout quickOutputChips;
+    private boolean quickOpen = false;
+    private boolean quickTrack = false;
+    private boolean quickActive = false;
+    private boolean quickDismissTrack = false;
+    // Follow-finger animation state: second pull-down reveals the quick panel
+    // proportionally to the finger drag, then settles on release.
+    private boolean quickFollowing = false;
+    private float quickFollowBaseY = 0f;
+    private boolean quickBrightTracking = false;
+    private boolean quickVolTracking = false;
+    private int quickBrightUpper = 75;
+    private int quickBrightLower = 75;
+    private int quickBrightBothCur = 75;
+    private int quickVolMax = 15;
+    private int quickVolCur = 5;
+    private boolean quickVolMuted = false;
+    private boolean quickVolDisc = false;
+    private String quickDiscLabel = "";
+    private int quickBrightGen = 0;
+    private int quickAudioGen = 0;
+    private int quickMediaGen = 0;
+    private int quickPendingBrightBoth = -1;
+    private int quickPendingBrightUp = -1;
+    private int quickPendingBrightLow = -1;
+    private int quickPendingVol = -1;
+    private MediaControl.State quickMediaObj = new MediaControl.State();
+    private boolean quickAudioBusy = false;
+    private String quickSelPref = AudioControl.KEY_AUTO;
+    private final List<AudioControl.Device> quickAudioDevices = new ArrayList<>();
+    private String quickOutputMsg = null;
+    private final Runnable quickBrightTask;
+    private final Runnable quickVolTask;
+    private final Runnable quickAudioListener;
+    private final Runnable quickMediaRefreshTask;
+    private final Runnable quickOutputMsgClear;
+    private final Runnable quickMediaPoller = new Runnable() {
+        @Override public void run() {
+            if (!quickOpen || !consoleAttached) return;
+            refreshQuickMedia();
+            main.postDelayed(this, 1500);
+        }
+    };
+
+    // Four peer tabs in the header row: 0 = 最近应用, 1 = 所有应用, 2 = 屏幕助手, 3 = 攻略助手.
+    private static final int PAGE_RECENT = 0;
+    private static final int PAGE_APPS = 1;
+    private static final int PAGE_SCREEN = 2;
+    private static final int PAGE_COMPANION = 3;
+    private static final int PAGE_COUNT = 4;
+    private static final int PAGE_LAST = PAGE_COUNT - 1;
+    private int page = PAGE_RECENT;
     /** Away from the console (closed) for this long with no touch -> leave the companion session. */
     private static final long COMPANION_IDLE_MS = 30 * 60 * 1000L;
     private boolean consoleAttached = false;
@@ -178,6 +253,19 @@ public class ShadePanel extends FrameLayout {
     private View sortMenu;
     private LinearLayout sortMenuList;
     private int sortMenuIndex;
+    /** Card-size popup (slider + presets) and its live value label. */
+    private FrameLayout sizeMenu;
+    private SeekBar sizeSeek;
+    private TextView sizeValue;
+    private TextView[] sizePresetViews;
+    private Switch sizeMoreSwitch;
+    private final Runnable sizeApplyRunnable = new Runnable() {
+        @Override public void run() {
+            if (consoleAttached) buildAppsPage();
+        }
+    };
+    /** Last grid geometry key; if screen metrics or card scale change the grid is rebuilt. */
+    private String gridLayoutKey;
 
     // Persistent bottom "上屏启动(A) / 下屏启动(X)" bar. Selecting an app only moves the corner
     // brackets; a target button (or A / X on the gamepad) launches the selected app there.
@@ -258,6 +346,34 @@ public class ShadePanel extends FrameLayout {
         this.app = app;
         this.listener = l;
         this.fallbackH = wc.getResources().getDisplayMetrics().heightPixels;
+        this.quickBrightTask = () -> {
+            final int both = quickPendingBrightBoth;
+            final int up = quickPendingBrightUp;
+            final int low = quickPendingBrightLow;
+            quickPendingBrightBoth = quickPendingBrightUp = quickPendingBrightLow = -1;
+            if (both >= 0) {
+                Bg.post(() -> ScreenControl.applyBrightnessBoth(app, both));
+            } else {
+                if (up >= 0) Bg.post(() -> ScreenControl.applyBrightness(app, Prefs.UPPER_DISPLAY, up));
+                if (low >= 0) Bg.post(() -> ScreenControl.applyBrightness(app, Prefs.LOWER_DISPLAY, low));
+            }
+        };
+        this.quickVolTask = () -> {
+            final int v = quickPendingVol;
+            quickPendingVol = -1;
+            if (v < 0) return;
+            AudioControl.setBaseVolume(app, v);
+        };
+        this.quickAudioListener = () -> {
+            if (consoleAttached && quickOpen && !quickVolTracking) refreshQuickAudio();
+        };
+        this.quickMediaRefreshTask = () -> {
+            if (quickOpen) refreshQuickMedia();
+        };
+        this.quickOutputMsgClear = () -> {
+            quickOutputMsg = null;
+            applyQuickWarnText();
+        };
         setFocusable(true);
         setClickable(true);
 
@@ -420,12 +536,36 @@ public class ShadePanel extends FrameLayout {
         menuLp.topMargin = Util.dp(wc, 2);
         sheetBody.addView(menuRow, menuLp);
 
-        // Horizontal page stack: the app grid and the companion reader overlap here so a tab
-        // switch can slide the outgoing page out and the incoming page in side by side.
+        // Thin hint bar below the tabs: tells the user they can pull down again from the
+        // top to reveal the quick-control panel. Auto-hides once the quick panel has been
+        // opened at least once (stored in SharedPreferences).
+        TextView pullHint = new TextView(wc);
+        pullHint.setText("⌄ 顶部再次下拉展开快捷控制");
+        pullHint.setTextSize(11f);
+        pullHint.setTextColor(TEXT_SUB);
+        pullHint.setGravity(Gravity.CENTER);
+        pullHint.setPadding(0, Util.dp(wc, 2), 0, Util.dp(wc, 2));
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pullHint.setId(View.generateViewId());
+        sheetBody.addView(pullHint, hintLp);
+        // Hide the hint if the user has already discovered the pull-down.
+        if (app.getSharedPreferences("duo", android.content.Context.MODE_PRIVATE)
+                .getBoolean("quickPullHintDismissed", false)) {
+            pullHint.setVisibility(View.GONE);
+        }
+
+        // Horizontal page stack: the recent apps page, app grid, screen panel and companion reader
+        // overlap here so a tab switch can slide the outgoing page out and the incoming page in.
         pageStack = new FrameLayout(wc);
         pageStack.setClipChildren(true);
 
-        // Page 0: the app grid.
+        // Page 0: 最近应用 (recent apps). Built on demand in rebuildRecentApps().
+        recentAppsView = buildRecentAppsPage();
+        pageStack.addView(recentAppsView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // Page 1: the app grid.
         appScroll = new ScrollView(wc);
         appScroll.setVerticalScrollBarEnabled(false);
         appScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
@@ -458,8 +598,32 @@ public class ShadePanel extends FrameLayout {
             @Override public void onRequestFullscreen() {
                 enterFullscreen();
             }
+
+            @Override public void onHtmlInputFocus(boolean focused, String value, String hint, int topPx) {
+                if (listener != null) {
+                    listener.onConsoleImeFocus(focused, focused ? value : null, focused ? hint : null, topPx);
+                }
+            }
         });
         pageStack.addView(companion, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // Page 2: "攻略助手" reader (created above; added after 分屏助手 so it is page index 2).
+        // Page 1: "分屏助手", screen modes / app routing / brightness / sound.
+        screen = new ScreenPanel(wc, app, new ScreenPanel.Listener() {
+            @Override public void onFocusDisplay(int displayId) {
+                if (listener != null) listener.onConsoleFocusDisplay(displayId);
+            }
+
+            @Override public void onRememberFocus(int displayId) {
+                if (listener != null) listener.onConsoleRememberFocus(displayId);
+            }
+
+            @Override public void onHideConsole(int focusDisplay) {
+                if (listener != null) listener.onHideConsoleRequested(focusDisplay);
+            }
+        });
+        pageStack.addView(screen, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         sheetBody.addView(pageStack, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -476,9 +640,21 @@ public class ShadePanel extends FrameLayout {
 
         addView(card, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
+        buildQuickPanel();
+
         rebuildMenu();
         buildAppsPage();
         updateClock();
+    }
+
+    /** Text typed in the native input bar: mirror it into the focused document field. */
+    public void syncHtmlInput(String text) {
+        if (companion != null) companion.syncHtmlInput(text);
+    }
+
+    /** The native input bar was dismissed (done / back / outside tap): blur the document field. */
+    public void dismissHtmlInput() {
+        if (companion != null) companion.blurHtmlInput();
     }
 
     // ------------------------------------------------------------------ top row: clock / status / battery
@@ -791,7 +967,7 @@ public class ShadePanel extends FrameLayout {
     // ------------------------------------------------------------------ header row: title + order menu
 
     /**
-     * Header row: the two peer tabs (drawn by {@link StickyTabsView} so the teal pill can slide
+     * Header row: the three peer tabs (drawn by {@link StickyTabsView} so the teal pill can slide
      * and stretch between them) plus the right-hand controls of the active tab.
      */
     private void rebuildMenu() {
@@ -806,7 +982,7 @@ public class ShadePanel extends FrameLayout {
                 // Only snap the pill when the pages actually rest on the logical tab; while a
                 // switch is being prepared (commitPageState before animatePageTo) or a drag is
                 // in progress, the pill follows the page position from layoutPages() instead.
-                float targetP = page == PAGE_COMPANION ? 1f : 0f;
+                float targetP = (float) page;
                 if (!consoleAttached || Math.abs(pageProgress - targetP) < 0.01f) {
                     tabs.setProgress(targetP);
                 }
@@ -823,7 +999,7 @@ public class ShadePanel extends FrameLayout {
         rebuildHeaderRight();
     }
 
-    /** Tap on a header tab: switch page, or on the already-active 文档助手 tab go to its home. */
+    /** Tap on a header tab: switch page, or on the already-active 攻略助手 tab go to its home. */
     private void onTabClicked(int idx) {
         if (idx == PAGE_COMPANION) {
             if (page == PAGE_COMPANION) {
@@ -831,6 +1007,14 @@ public class ShadePanel extends FrameLayout {
             } else {
                 showPage(PAGE_COMPANION);
             }
+        } else if (idx == PAGE_SCREEN) {
+            if (page == PAGE_SCREEN) {
+                if (screen != null) screen.refresh();
+            } else {
+                showPage(PAGE_SCREEN);
+            }
+        } else if (idx == PAGE_RECENT) {
+            showPage(PAGE_RECENT);
         } else {
             showPage(PAGE_APPS);
         }
@@ -847,8 +1031,19 @@ public class ShadePanel extends FrameLayout {
             companion.bindHeaderControls(ctxHost);
             return;
         }
+        if (page == PAGE_SCREEN || page == PAGE_RECENT) {
+            // 屏幕助手 / 最近应用 have no header controls of their own; leave the rest empty.
+            return;
+        }
         ctxHost.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         final Prefs p = new Prefs(app);
+        TextView cardSize = tabPill("卡片 ▾", false);
+        cardSize.setBackground(strokePill(0xFFFFFFFF, STROKE_IDLE, 15));
+        cardSize.setOnClickListener(v -> toggleSizeMenu());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, Util.dp(wc, 30));
+        clp.setMarginEnd(Util.dp(wc, 6));
+        ctxHost.addView(cardSize, clp);
         TextView sort = tabPill("排序：" + AppCatalog.sortShort(p.sortMode()) + " ▾", false);
         sort.setBackground(strokePill(0xFFFFFFFF, STROKE_IDLE, 15));
         sort.setOnClickListener(v -> toggleSortMenu());
@@ -896,11 +1091,11 @@ public class ShadePanel extends FrameLayout {
 
     // ------------------------------------------------------------------ pages: 全部应用 / 文档助手
 
-    /** Switches between the two peer tabs (animated slide) without discarding either tab's state. */
+    /** Switches between the peer tabs (animated slide) without discarding any tab's state. */
     private void showPage(int target) {
         if (target == page) return;
         commitPageState(target);
-        float targetP = target == PAGE_COMPANION ? 1f : 0f;
+        float targetP = (float) target;
         if (!consoleAttached || pageStack == null || pageStack.getWidth() <= 0) {
             settlePage(targetP);
         } else {
@@ -908,15 +1103,29 @@ public class ShadePanel extends FrameLayout {
         }
     }
 
+    /** Called by CompanionPanel to show/hide the centered document title bar. */
+    public void setCompanionTitle(String title) {
+        // Deprecated — title bar removed; kept as a no-op for source compatibility.
+    }
+
     /** Applies the logical page switch (side effects) before its slide animation runs. */
     private void commitPageState(int target) {
         closeSortMenu();
+        closeSizeMenu();
         closeTargetChooser();
         int from = page;
         if (from == PAGE_COMPANION && companion != null) companion.onPageHidden();
         page = target;
         if (target == PAGE_COMPANION && companion != null) {
             companion.onConsoleShown();
+        } else if (target == PAGE_RECENT) {
+            // Refresh the recent-apps list each time the tab is shown.
+            Bg.post(() -> {
+                List<Shell.RootTask> tasks = Shell.getAppTasks();
+                main.post(() -> {
+                    if (recentAppsView != null) rebuildRecentList(tasks);
+                });
+            });
         } else if (target == PAGE_APPS) {
             boolean wasExpanded = expanded;
             expanded = false;
@@ -926,71 +1135,126 @@ public class ShadePanel extends FrameLayout {
             // and re-creating the grid right as the slide animation starts (the old hitch).
             if (wasExpanded || appsPage.getChildCount() == 0) buildAppsPage();
             else updateFocus();
+        } else if (target == PAGE_SCREEN && screen != null) {
+            screen.onConsoleShown();
         }
         rebuildHeaderRightFade();
     }
 
     /**
-     * Positions both pages for horizontal progress p (0 = 全部应用, 1 = 文档助手). Values slightly
-     * outside 0..1 are allowed while finger-dragging past an edge (rubber band).
+     * Positions all four pages for horizontal progress p (0 = 最近应用, 1 = 所有应用,
+     * 2 = 屏幕助手, 3 = 攻略助手). Values slightly outside 0..3 are allowed while finger-dragging
+     * past an edge (rubber band).
      */
     private void layoutPages(float p) {
         pageProgress = p;
         if (pageStack == null) return;
-        int w = pageStack.getWidth();
-        boolean compVis = p > 0.0005f;
-        boolean appsVis = p < 0.9995f;
-        if (companion != null) {
-            companion.setVisibility(compVis ? View.VISIBLE : View.INVISIBLE);
-            if (w > 0) companion.setTranslationX((1f - p) * w);
+        // Fade-based page switch: only the active page is shown (no horizontal translation).
+        // WebView (companion) never gets translated — no per-frame re-composite, no stutter.
+        int active = Math.round(p);
+        if (active < 0) active = 0;
+        if (active > PAGE_LAST) active = PAGE_LAST;
+        boolean recentVis = (active == 0);
+        boolean appsVis = (active == 1);
+        boolean screenVis = (active == 2);
+        boolean compVis = (active == 3);
+        if (recentAppsView != null) {
+            recentAppsView.setAlpha(1f);
+            recentAppsView.setVisibility(recentVis ? View.VISIBLE : View.INVISIBLE);
         }
         if (appScroll != null) {
+            appScroll.setAlpha(1f);
             appScroll.setVisibility(appsVis ? View.VISIBLE : View.INVISIBLE);
-            if (w > 0) appScroll.setTranslationX(-p * w);
         }
-        if (tabs != null) tabs.setProgress(Math.max(0f, Math.min(1f, p)));
+        if (screen != null) {
+            screen.setAlpha(1f);
+            screen.setVisibility(screenVis ? View.VISIBLE : View.INVISIBLE);
+        }
+        if (companion != null) {
+            companion.setAlpha(1f);
+            companion.setVisibility(compVis ? View.VISIBLE : View.INVISIBLE);
+        }
+        if (tabs != null) tabs.setProgress(p);
     }
 
-    /** Rasterises the app grid into one hardware layer while the pages slide, so dragging does
-     *  not re-record 15 custom-drawn cards every frame on the lower display's GPU. */
+    /** Rasterises the heavy pages into hardware layers while they slide, so dragging does
+     *  not re-record every custom-drawn card each frame on the lower display's GPU. */
     private void setSlideLayer(boolean on) {
         if (slideLayerOn == on) return;
         slideLayerOn = on;
         if (appScroll != null) {
             appScroll.setLayerType(on ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
         }
+        if (screen != null) {
+            screen.setLayerType(on ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
+        }
     }
 
     /** Snaps the pages to a resting position (no animation). */
     private void settlePage(float p) {
         cancelPageAnim();
-        layoutPages(p);
+        // Order matters: flip slideLayerOn off FIRST so layoutPages() runs with the
+        // correct "not sliding" flag — otherwise the WebView companion stays INVISIBLE.
         setSlideLayer(false);
+        layoutPages(p);
     }
 
     private void animatePageTo(final float targetP) {
         cancelPageAnim();
-        final float start = pageProgress;
-        if (Math.abs(start - targetP) < 0.001f) {
+        final int target = Math.max(0, Math.min(PAGE_LAST, Math.round(targetP)));
+        // Note: the logical page is already switched (page == target) by the time this runs,
+        // so the outgoing page is taken from pageProgress (the last settled position).
+        final int from = Math.max(0, Math.min(PAGE_LAST, Math.round(pageProgress)));
+        if (from == target) {
             settlePage(targetP);
             return;
         }
-        setSlideLayer(true);
-        float dist = Math.min(1f, Math.abs(targetP - Math.max(0f, Math.min(1f, start))));
-        ValueAnimator a = ValueAnimator.ofFloat(start, targetP);
-        a.setDuration((long) (190 + 110 * dist));
-        a.setInterpolator(new PathInterpolator(0.2f, 0.0f, 0.15f, 1f));
-        a.addUpdateListener(anim -> layoutPages((float) anim.getAnimatedValue()));
+        // Quick fade: outgoing page fades out while the incoming page fades in.
+        // Pure alpha animation — no layout/translation, so the WebView is never re-composited.
+        final View prevView = pageViewForPage(from);
+        final View nextView = pageViewForPage(target);
+        if (prevView != null) {
+            prevView.setVisibility(View.VISIBLE);
+            prevView.setAlpha(1f);
+        }
+        if (nextView != null) {
+            nextView.setVisibility(View.VISIBLE);
+            nextView.setAlpha(0f);
+        }
+        ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+        a.setDuration(170);
+        a.setInterpolator(new DecelerateInterpolator());
+        a.addUpdateListener(anim -> {
+            float t = (float) anim.getAnimatedValue();
+            if (prevView != null) prevView.setAlpha(1f - t);
+            if (nextView != null) nextView.setAlpha(t);
+        });
         a.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
                 if (pageAnimator == animation) {
                     pageAnimator = null;
+                    if (prevView != null) {
+                        prevView.setAlpha(1f);
+                        prevView.setVisibility(View.INVISIBLE);
+                    }
+                    if (nextView != null) nextView.setAlpha(1f);
                     settlePage(targetP);
                 }
             }
         });
         pageAnimator = a;
         a.start();
+    }
+
+    /** Returns the view for the given page index, or null. */
+    private View pageViewForPage(int idx) {
+        switch (idx) {
+            case 0: return recentAppsView;
+            case 1: return appScroll;
+            case 2: return screen;
+            case 3: return companion;
+            default: return null;
+        }
     }
 
     private void cancelPageAnim() {
@@ -1140,9 +1404,14 @@ public class ShadePanel extends FrameLayout {
         return companion != null && companion.hasSession();
     }
 
+    /** Called when the console hotkey wakes a previously darkened lower screen. */
+    public void refreshScreenPanel() {
+        if (screen != null) screen.refresh();
+    }
+
     /**
-     * Ends the companion session: closes the open document and returns to the 全部应用 tab.
-     * Called after a long untouched idle with the console closed, on screen off / standby.
+     * Ends the companion session: closes the open document and returns to the 应用 tab.
+     * Called after a long untouched idle with the console closed, on screen off.
      */
     private void resetCompanionSession() {
         main.removeCallbacks(companionIdleReset);
@@ -1155,7 +1424,7 @@ public class ShadePanel extends FrameLayout {
             updateGestureExclusion();
         }
         cancelPageAnim();
-        page = PAGE_APPS;
+        page = PAGE_RECENT;
         if (companion != null) companion.resetSession();
         if (consoleAttached) {
             settlePage(0f);
@@ -1166,15 +1435,11 @@ public class ShadePanel extends FrameLayout {
         }
     }
 
-    /** Called by GestureService when the black-screen standby starts. */
-    public void resetCompanionForStandby() {
-        main.post(this::resetCompanionSession);
-    }
-
     // ------------------------------------------------------------------ sort radio menu (口袋掌游 style)
 
     /** Dark rounded radio list, same six orders as the reference launcher plus custom order. */
     private void toggleSortMenu() {
+        closeSizeMenu();
         if (sortMenu != null) { closeSortMenu(); return; }
         final Prefs p = new Prefs(app);
         sortMenuIndex = 0;
@@ -1270,6 +1535,244 @@ public class ShadePanel extends FrameLayout {
             sortMenu = null;
         }
         sortMenuList = null;
+    }
+
+    // ------------------------------------------------------------------ card-size popup
+
+    private void toggleSizeMenu() {
+        closeSortMenu();
+        if (sizeMenu != null) { closeSizeMenu(); return; }
+        final Prefs p = new Prefs(app);
+        float scale = p.shadeCardScale();
+
+        FrameLayout overlay = new FrameLayout(wc);
+        overlay.setClickable(true);
+        overlay.setOnClickListener(v -> closeSizeMenu());
+
+        LinearLayout box = new LinearLayout(wc);
+        box.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFFFFFFFF);
+        bg.setCornerRadius(Util.dp(wc, 14));
+        bg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFD3D8DD);
+        box.setBackground(bg);
+        int pad = Util.dp(wc, 12);
+        box.setPadding(pad, pad, pad, pad);
+        box.setClickable(true);
+
+        LinearLayout head = new LinearLayout(wc);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(wc);
+        title.setText("卡片大小");
+        title.setTextSize(13.5f);
+        title.setTextColor(TEXT_MAIN);
+        title.getPaint().setFakeBoldText(true);
+        title.setSingleLine(true);
+        title.setIncludeFontPadding(false);
+        head.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        sizeValue = new TextView(wc);
+        sizeValue.setTextColor(ACCENT_DEEP);
+        sizeValue.setTextSize(11.5f);
+        sizeValue.setGravity(Gravity.END);
+        sizeValue.setSingleLine(true);
+        sizeValue.setIncludeFontPadding(false);
+        head.addView(sizeValue, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        box.addView(head);
+
+        LinearLayout ctr = new LinearLayout(wc);
+        ctr.setOrientation(LinearLayout.HORIZONTAL);
+        ctr.setGravity(Gravity.CENTER_VERTICAL);
+        ctr.setPadding(0, Util.dp(wc, 8), 0, 0);
+        TextView minus = sizeControl("−");
+        minus.setOnClickListener(v -> stepCardScale(-0.05f));
+        ctr.addView(minus, new LinearLayout.LayoutParams(Util.dp(wc, 42), Util.dp(wc, 38)));
+        sizeSeek = new SeekBar(wc);
+        sizeSeek.setMax(Math.round((MAX_CARD_SCALE - MIN_CARD_SCALE) * 100f));
+        sizeSeek.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        sizeSeek.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        sizeSeek.setProgress(Math.round((scale - MIN_CARD_SCALE) * 100f));
+        sizeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser) applyCardScale(MIN_CARD_SCALE + progress * 0.01f, false);
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                applyCardScale(MIN_CARD_SCALE + seekBar.getProgress() * 0.01f, false);
+            }
+        });
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        slp.setMarginStart(Util.dp(wc, 4));
+        slp.setMarginEnd(Util.dp(wc, 4));
+        ctr.addView(sizeSeek, slp);
+        TextView plus = sizeControl("＋");
+        plus.setOnClickListener(v -> stepCardScale(0.05f));
+        ctr.addView(plus, new LinearLayout.LayoutParams(Util.dp(wc, 42), Util.dp(wc, 38)));
+        box.addView(ctr);
+
+        LinearLayout presets = new LinearLayout(wc);
+        presets.setOrientation(LinearLayout.HORIZONTAL);
+        presets.setPadding(0, Util.dp(wc, 8), 0, 0);
+        final float[] presetScales = {0.75f, 1.0f, 1.20f};
+        String[] presetLabels = {"小", "标准", "大"};
+        sizePresetViews = new TextView[presetLabels.length];
+        for (int i = 0; i < presetLabels.length; i++) {
+            final float target = presetScales[i];
+            TextView chip = new TextView(wc);
+            chip.setText(presetLabels[i]);
+            chip.setTextSize(12.5f);
+            chip.setGravity(Gravity.CENTER);
+            chip.setSingleLine(true);
+            chip.setIncludeFontPadding(false);
+            chip.setClickable(true);
+            chip.setOnClickListener(v -> applyCardScale(target, true));
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    0, Util.dp(wc, 34), 1f);
+            if (i > 0) plp.setMarginStart(Util.dp(wc, 6));
+            presets.addView(chip, plp);
+            sizePresetViews[i] = chip;
+        }
+        box.addView(presets);
+
+        LinearLayout moreRow = new LinearLayout(wc);
+        moreRow.setOrientation(LinearLayout.HORIZONTAL);
+        moreRow.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable moreBg = new GradientDrawable();
+        moreBg.setColor(0xFFF3F5F7);
+        moreBg.setCornerRadius(Util.dp(wc, 10));
+        moreRow.setBackground(moreBg);
+        moreRow.setPadding(Util.dp(wc, 10), Util.dp(wc, 7), Util.dp(wc, 8), Util.dp(wc, 7));
+        LinearLayout moreText = new LinearLayout(wc);
+        moreText.setOrientation(LinearLayout.VERTICAL);
+        TextView moreTitle = new TextView(wc);
+        moreTitle.setText("显示「更多」入口");
+        moreTitle.setTextSize(12.5f);
+        moreTitle.setTextColor(TEXT_MAIN);
+        moreTitle.setSingleLine(true);
+        moreTitle.setIncludeFontPadding(false);
+        moreText.addView(moreTitle);
+        TextView moreSub = new TextView(wc);
+        moreSub.setText("关闭后直接显示全部应用");
+        moreSub.setTextSize(10.5f);
+        moreSub.setTextColor(TEXT_SUB);
+        moreSub.setSingleLine(true);
+        moreSub.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams mslp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        mslp.topMargin = Util.dp(wc, 3);
+        moreText.addView(moreSub, mslp);
+        moreRow.addView(moreText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Switch moreSwitch = new Switch(wc);
+        moreSwitch.setChecked(p.shadeShowMore());
+        ColorStateList thumbTint = new ColorStateList(
+                new int[][]{ {android.R.attr.state_checked}, {-android.R.attr.state_checked} },
+                new int[]{ACCENT, 0xFFFFFFFF});
+        ColorStateList trackTint = new ColorStateList(
+                new int[][]{ {android.R.attr.state_checked}, {-android.R.attr.state_checked} },
+                new int[]{0x802AA79B, 0xFFC7D0D8});
+        moreSwitch.setThumbTintList(thumbTint);
+        moreSwitch.setTrackTintList(trackTint);
+        moreSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> applyShowMore(isChecked));
+        moreRow.addView(moreSwitch, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        moreRow.setOnClickListener(v -> moreSwitch.toggle());
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = Util.dp(wc, 8);
+        box.addView(moreRow, mlp);
+        sizeMoreSwitch = moreSwitch;
+
+        TextView hint = new TextView(wc);
+        hint.setText("行列数随屏幕分辨率与卡片大小自动调整");
+        hint.setTextSize(10.5f);
+        hint.setTextColor(TEXT_SUB);
+        hint.setPadding(0, Util.dp(wc, 8), 0, 0);
+        box.addView(hint);
+
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                Util.dp(wc, 316), FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END);
+        blp.topMargin = Util.dp(wc, 90);
+        blp.setMarginEnd(Util.dp(wc, 18));
+        overlay.addView(box, blp);
+        addView(overlay, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        sizeMenu = overlay;
+        updateSizeMenu(scale);
+    }
+
+    private TextView sizeControl(String text) {
+        TextView b = new TextView(wc);
+        b.setText(text);
+        b.setTextSize(18f);
+        b.setTextColor(ACCENT_DEEP);
+        b.setGravity(Gravity.CENTER);
+        b.setIncludeFontPadding(false);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(Util.dp(wc, 10));
+        bg.setColor(SURFACE_IDLE);
+        bg.setStroke(Math.max(1, Util.dp(wc, 1)), STROKE_IDLE);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x1A000000), bg, null));
+        b.setClickable(true);
+        return b;
+    }
+
+    private void stepCardScale(float delta) {
+        applyCardScale(new Prefs(app).shadeCardScale() + delta, true);
+    }
+
+    private void applyCardScale(float scale, boolean syncSeek) {
+        scale = Math.max(MIN_CARD_SCALE, Math.min(MAX_CARD_SCALE, scale));
+        new Prefs(app).setShadeCardScale(scale);
+        if (syncSeek && sizeSeek != null) {
+            sizeSeek.setProgress(Math.round((scale - MIN_CARD_SCALE) * 100f));
+        }
+        updateSizeMenu(scale);
+        main.removeCallbacks(sizeApplyRunnable);
+        main.postDelayed(sizeApplyRunnable, 40);
+    }
+
+    private void updateSizeMenu(float scale) {
+        if (sizeValue == null) return;
+        GridMetrics gm = computeGridMetrics(new Prefs(app));
+        sizeValue.setText(Math.round(scale * 100) + "% · " + gm.cols + " 列 × " + gm.rows + " 行");
+        if (sizePresetViews == null) return;
+        final float[] presetScales = {0.75f, 1.0f, 1.20f};
+        for (int i = 0; i < sizePresetViews.length && i < presetScales.length; i++) {
+            TextView chip = sizePresetViews[i];
+            if (chip == null) continue;
+            boolean on = Math.abs(scale - presetScales[i]) < 0.025f;
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(Util.dp(wc, 11));
+            bg.setColor(on ? ACCENT_SOFT : 0xFFF2F4F6);
+            bg.setStroke(Math.max(1, Util.dp(wc, 1)), on ? 0x662AA79B : 0xFFE2E6EA);
+            chip.setBackground(new RippleDrawable(ColorStateList.valueOf(0x1A000000), bg, null));
+            chip.setTextColor(on ? ACCENT_DEEP : TEXT_MAIN);
+            chip.getPaint().setFakeBoldText(on);
+        }
+    }
+
+    private void applyShowMore(boolean show) {
+        new Prefs(app).setShadeShowMore(show);
+        expanded = false;
+        focusIndex = 0;
+        if (consoleAttached) buildAppsPage();
+    }
+
+    private void closeSizeMenu() {
+        main.removeCallbacks(sizeApplyRunnable);
+        if (sizeMenu != null) {
+            removeView(sizeMenu);
+            sizeMenu = null;
+        }
+        sizeSeek = null;
+        sizeValue = null;
+        sizePresetViews = null;
+        sizeMoreSwitch = null;
+        if (consoleAttached && !gridLayoutKey(new Prefs(app)).equals(gridLayoutKey)) {
+            buildAppsPage();
+        }
     }
 
     private void applySortMode(String mode) {
@@ -1386,6 +1889,189 @@ public class ShadePanel extends FrameLayout {
         return p.sortMode() + "|" + p.customOrder() + "|" + p.appStatsKey();
     }
 
+    /** Builds the 最近应用 page: embeds the same task list style as RecentsPanel. */
+    private View buildRecentAppsPage() {
+        LinearLayout page = new LinearLayout(wc);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(Util.dp(wc, 4), Util.dp(wc, 2), Util.dp(wc, 4), Util.dp(wc, 4));
+        page.setBackgroundColor(0x00000000);
+
+        ScrollView scroll = new ScrollView(wc);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        scroll.addView(page, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+
+        Bg.post(() -> {
+            List<Shell.RootTask> tasks = Shell.getAppTasks();
+            main.post(() -> rebuildRecentList(tasks));
+        });
+        return scroll;
+    }
+
+    /** Rebuilds the recent-apps list body with the given tasks (called on the main thread). */
+    private void rebuildRecentList(List<Shell.RootTask> tasks) {
+        if (!(recentAppsView instanceof ScrollView)) return;
+        ScrollView scroll = (ScrollView) recentAppsView;
+        if (scroll.getChildCount() == 0 || !(scroll.getChildAt(0) instanceof LinearLayout)) return;
+        LinearLayout page = (LinearLayout) scroll.getChildAt(0);
+        page.removeAllViews();
+        if (tasks == null || tasks.isEmpty()) {
+            // Distinguish "Shizuku not running" from "genuinely no recent tasks" — the latter
+            // is rare on a daily-driver device, the former is the usual cause of an empty list.
+            boolean shizukuDown = !ShizukuExec.isBinderAlive() || !ShizukuExec.hasPermission();
+            TextView empty = new TextView(wc);
+            empty.setTextColor(shizukuDown ? 0xFFB45309 : TEXT_SUB);
+            empty.setTextSize(13.5f);
+            empty.setGravity(Gravity.CENTER);
+            empty.setLineSpacing(0f, 1.25f);
+            int pad = Util.dp(wc, 20);
+            empty.setPadding(pad, Util.dp(wc, 32), pad, Util.dp(wc, 32));
+            if (shizukuDown) {
+                empty.setText("⚠ 需要 Shizuku 授权才能读取最近应用\n\n请打开 Shizuku App 启动服务并授权，然后回到这里下拉刷新。");
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(0xFFFFF4E5);
+                bg.setCornerRadius(Util.dp(wc, 14));
+                bg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFE7B676);
+                empty.setBackground(bg);
+                LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                elp.setMarginStart(Util.dp(wc, 8));
+                elp.setMarginEnd(Util.dp(wc, 8));
+                page.addView(empty, elp);
+            } else {
+                empty.setText("没有可切换的应用\n\n打开几个应用后再回到这里查看最近任务");
+            }
+            return;
+        }
+        boolean showMove = new Prefs(app).recentsMoveEnabled();
+        PackageManager pm = app.getPackageManager();
+        int limit = Math.min(tasks.size(), 20);
+        for (int i = 0; i < limit; i++) {
+            Shell.RootTask t = tasks.get(i);
+            if (t == null || t.component == null) continue;
+            View row = buildRecentTaskRow(t, pm, showMove);
+            page.addView(row);
+        }
+    }
+
+    /** One recent-task row: real app icon + name + display info + move chip + close chip. */
+    private View buildRecentTaskRow(final Shell.RootTask t, PackageManager pm, boolean showMove) {
+        LinearLayout row = new LinearLayout(wc);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        int ph = Util.dp(wc, 10);
+        int pv = Util.dp(wc, 9);
+        row.setPadding(ph, pv, ph, pv);
+
+        GradientDrawable rowBg = new GradientDrawable();
+        rowBg.setColor(0xFFF4F6F8);
+        rowBg.setCornerRadius(Util.dp(wc, 14));
+        row.setBackground(rowBg);
+
+        ImageView icon = new ImageView(wc);
+        int isz = Util.dp(wc, 52);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        try {
+            android.graphics.drawable.Drawable d = pm.getApplicationIcon(t.pkg);
+            icon.setImageDrawable(d);
+        } catch (Throwable ignored) { }
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(isz, isz);
+        ilp.setMarginEnd(Util.dp(wc, 4));
+        row.addView(icon, ilp);
+
+        LinearLayout texts = new LinearLayout(wc);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.setMarginStart(Util.dp(wc, 14));
+        tlp.setMarginEnd(Util.dp(wc, 8));
+        texts.setLayoutParams(tlp);
+
+        TextView name = new TextView(wc);
+        name.setText(t.label(app));
+        name.setTextColor(TEXT_MAIN);
+        name.setTextSize(15f);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        texts.addView(name);
+
+        TextView info = new TextView(wc);
+        boolean onLower = t.displayId == Prefs.LOWER_DISPLAY;
+        info.setText((onLower ? "当前在下屏" : "当前在上屏") + " · " + t.pkg);
+        info.setTextColor(TEXT_SUB);
+        info.setTextSize(11.5f);
+        info.setSingleLine(true);
+        info.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        texts.addView(info);
+        row.addView(texts);
+
+        // Tap row = bring to foreground.
+        row.setOnClickListener(v -> {
+            Shell.bringToFront(t);
+            if (listener != null) listener.onHideConsoleRequested(t.displayId);
+        });
+
+        // Cross-display move chip.
+        if (showMove) {
+            TextView move = new TextView(wc);
+            move.setText(onLower ? "移到上屏" : "移到下屏");
+            move.setTextColor(ACCENT_DEEP);
+            move.setTextSize(12.5f);
+            move.setSingleLine(true);
+            move.setGravity(Gravity.CENTER);
+            move.setIncludeFontPadding(false);
+            move.setPadding(Util.dp(wc, 12), Util.dp(wc, 7), Util.dp(wc, 12), Util.dp(wc, 7));
+            GradientDrawable chip = new GradientDrawable();
+            chip.setColor(0x3322A699);
+            chip.setCornerRadius(Util.dp(wc, 18));
+            chip.setStroke(Math.max(1, Util.dp(wc, 1)), 0x662AA79B);
+            move.setBackground(chip);
+            move.setClickable(true);
+            move.setOnClickListener(v -> {
+                int target = Shell.otherDisplay(t.displayId);
+                Shell.moveStack(t.rootId, target);
+                // Wait a moment for the async stack move, then refresh the list.
+                Bg.post(() -> {
+                    try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+                    List<Shell.RootTask> tasks = Shell.getAppTasks();
+                    main.post(() -> rebuildRecentList(tasks));
+                });
+            });
+            row.addView(move);
+        }
+
+        // Round ✕ chip: close this task.
+        TextView kill = new TextView(wc);
+        kill.setText("✕");
+        kill.setTextColor(0xFFC0453B);
+        kill.setTextSize(13f);
+        kill.setSingleLine(true);
+        kill.setGravity(Gravity.CENTER);
+        int ksz = Util.dp(wc, 30);
+        GradientDrawable killBg = new GradientDrawable();
+        killBg.setShape(GradientDrawable.OVAL);
+        killBg.setColor(0x1FF87171);
+        killBg.setStroke(Math.max(1, Util.dp(wc, 1)), 0x66F87171);
+        kill.setBackground(killBg);
+        kill.setClickable(true);
+        kill.setOnClickListener(v -> {
+            Shell.removeTask(t);
+            Bg.post(() -> {
+                List<Shell.RootTask> tasks = Shell.getAppTasks();
+                main.post(() -> rebuildRecentList(tasks));
+            });
+        });
+        LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(ksz, ksz);
+        klp.setMarginStart(Util.dp(wc, 6));
+        row.addView(kill, klp);
+
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = Util.dp(wc, 6);
+        row.setLayoutParams(rlp);
+        return row;
+    }
+
     private void buildAppsPage() {
         appsPage.removeAllViews();
         focusCells.clear();
@@ -1410,32 +2096,34 @@ public class ShadePanel extends FrameLayout {
             return;
         }
         // Cards use the DuoDesktop launcher style (colored rounded card + icon + darkened name strip).
-        int screenW = wc.getResources().getDisplayMetrics().widthPixels;
-        int screenH = wc.getResources().getDisplayMetrics().heightPixels;
-        int cellGap = Util.dp(wc, 4);
-        int cellW = Math.max(1, (screenW - 2 * Util.dp(wc, GRID_INSET_DP) - 2 * APP_COLS * cellGap) / APP_COLS);
-        // All VISIBLE_ROWS rows must fit without scrolling: cap the tile height by the vertical
-        // space left after the status strip, category row, launch bar and the row gaps.
-        int chrome = Util.dp(wc, CHROME_DP) + Util.dp(wc, ROW_GAP_DP) * (VISIBLE_ROWS - 1)
-                + Util.dp(wc, 4);
-        int maxCellH = Math.max(1, (screenH - chrome) / VISIBLE_ROWS);
-        int cellH = Math.min(Math.round(cellW * 1.06f), maxCellH);
-        boolean needMore = items.size() > COLLAPSED_CELLS - 1;
-        int shown = expanded ? items.size()
-                : Math.min(items.size(), COLLAPSED_CELLS - (needMore ? 1 : 0));
+        // The grid is resolution-adaptive: the user's card scale sets the target card width, then
+        // columns and rows are computed from the real screen size so the grid always fills the page.
+        GridMetrics gm = computeGridMetrics(p);
+        gridLayoutKey = gridLayoutKey(p);
+        int cellGap = gm.gap, cellW = gm.cellW, cellH = gm.cellH, cols = gm.cols;
+        int cellCapacity = gm.count;
+        boolean showMore = p.shadeShowMore();
+        boolean needMore = showMore && items.size() > cellCapacity - 1;
+        int shown = (!showMore || expanded) ? items.size()
+                : Math.min(items.size(), cellCapacity - (needMore ? 1 : 0));
         List<View> cells = new ArrayList<>();
         for (int i = 0; i < shown; i++) {
             AppCatalog.Item it = items.get(i);
             cells.add(buildAppCell(pm, it.component, it.label));
         }
-        if (!expanded && needMore) {
+        if (showMore && !expanded && needMore) {
             int rest = items.size() - shown;
+            // The last cell of the collapsed page is always the "更多" entry.
             cells.add(buildActionCell(cellW, "⋯", "更多 " + rest,
                     v -> { expanded = true; buildAppsPage(); }));
         }
-        if (expanded) {
+        if (showMore && expanded) {
             cells.add(buildActionCell(cellW, "⌃", "收起",
                     v -> { expanded = false; buildAppsPage(); }));
+            cells.add(buildActionCell(cellW, "☰", "设置",
+                    v -> { if (listener != null) listener.onOpenSettings(); }));
+        } else if (!showMore) {
+            // Without the "更多" entry every app is shown directly; keep a Settings tile at the end.
             cells.add(buildActionCell(cellW, "☰", "设置",
                     v -> { if (listener != null) listener.onOpenSettings(); }));
         }
@@ -1443,32 +2131,108 @@ public class ShadePanel extends FrameLayout {
         if (focusIndex < 0) focusIndex = 0;
         if (focusIndex >= focusCells.size()) focusIndex = focusCells.size() - 1;
         int total = cells.size();
-        LinearLayout row = null;
-        for (int i = 0; i < total; i++) {
-            if (i % APP_COLS == 0) {
-                row = new LinearLayout(wc);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                if (i > 0) rlp.topMargin = Util.dp(wc, 8);
-                appsPage.addView(row, rlp);
-            }
-            row.addView(cells.get(i), cellLp(cellGap, cellW, cellH));
+        if (!expanded && gm.topPad > 0) {
+            View spacer = new View(wc);
+            appsPage.addView(spacer, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, gm.topPad));
         }
-        int rem = total % APP_COLS;
-        if (rem != 0 && row != null) {
-            for (int i = rem; i < APP_COLS; i++) {
-                row.addView(new View(wc), cellLp(cellGap, cellW, cellH));
+        int rowCount = (total + cols - 1) / cols;
+        for (int r = 0; r < rowCount; r++) {
+            LinearLayout row = new LinearLayout(wc);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(gm.leftPad, 0, gm.leftPad, 0);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (r > 0) rlp.topMargin = Util.dp(wc, ROW_GAP_DP);
+            appsPage.addView(row, rlp);
+            for (int c = 0; c < cols; c++) {
+                if (c > 0 && cellGap > 0) {
+                    View gapView = new View(wc);
+                    row.addView(gapView, new LinearLayout.LayoutParams(cellGap, cellH));
+                }
+                int idx = r * cols + c;
+                if (idx < total) {
+                    row.addView(cells.get(idx), new LinearLayout.LayoutParams(cellW, cellH));
+                } else {
+                    row.addView(new View(wc), new LinearLayout.LayoutParams(cellW, cellH));
+                }
             }
         }
         updateFocus();
     }
 
-    private LinearLayout.LayoutParams cellLp(int gap, int w, int h) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h);
-        lp.setMarginStart(gap);
-        lp.setMarginEnd(gap);
-        return lp;
+    /** Resolution-adaptive grid geometry for the current screen and saved card scale. */
+    private static final class GridMetrics {
+        final int cols, rows, cellW, cellH, gap, count;
+        final int leftPad, topPad;
+        GridMetrics(int cols, int rows, int cellW, int cellH, int gap, int leftPad, int topPad) {
+            this.cols = cols;
+            this.rows = rows;
+            this.cellW = cellW;
+            this.cellH = cellH;
+            this.gap = gap;
+            this.leftPad = leftPad;
+            this.topPad = topPad;
+            this.count = cols * rows;
+        }
+    }
+
+    private GridMetrics computeGridMetrics(Prefs p) {
+        float density = wc.getResources().getDisplayMetrics().density;
+        int screenW = wc.getResources().getDisplayMetrics().widthPixels;
+        int screenH = wc.getResources().getDisplayMetrics().heightPixels;
+        int gap = Util.dp(wc, 4);
+        int inset = Util.dp(wc, GRID_INSET_DP);
+        float scale = Math.max(MIN_CARD_SCALE, Math.min(MAX_CARD_SCALE, p.shadeCardScale()));
+        // The card keeps its own exact size for every scale step (continuous zoom), rather than
+        // being stretched to fill whatever is left over. Columns/rows are the maximum that fit.
+        int cellW = Math.max(1, Math.round(BASE_CARD_DP * scale * density));
+        int cellH = Math.max(1, Math.round(cellW * 1.06f));
+        int availW = Math.max(1, screenW - 2 * inset);
+        int cols = (int) Math.floor(availW / (float) (cellW + 2 * gap));
+        cols = Math.max(2, Math.min(10, cols));
+        int maxW = (availW - 2 * gap * cols) / cols;
+        if (maxW > 0 && cellW > maxW) {
+            cellW = maxW;
+            cellH = Math.max(1, Math.round(cellW * 1.06f));
+        }
+        int availH = Math.max(1, screenH - Util.dp(wc, CHROME_DP));
+        int rowGap = Util.dp(wc, ROW_GAP_DP);
+        int rows = (int) Math.floor((availH + rowGap) / (float) (cellH + rowGap));
+        rows = Math.max(1, Math.min(8, rows));
+
+        // The outer edge distance always follows the standard 100% card size: never push smaller
+        // or larger cards away from the screen edges. Extra horizontal space is shared between
+        // columns instead of becoming a wider side margin.
+        int stdCellW = Math.max(1, Math.round(BASE_CARD_DP * density));
+        int stdCellH = Math.max(1, Math.round(stdCellW * 1.06f));
+        int stdCols = Math.max(2, Math.min(10,
+                (int) Math.floor(availW / (float) (stdCellW + 2 * gap))));
+        int stdMaxW = (availW - 2 * gap * stdCols) / stdCols;
+        if (stdMaxW > 0 && stdCellW > stdMaxW) {
+            stdCellW = stdMaxW;
+            stdCellH = Math.max(1, Math.round(stdCellW * 1.06f));
+        }
+        int stdLeft = Math.max(0, (availW - stdCols * (stdCellW + 2 * gap)) / 2);
+        int edge = stdLeft + gap;
+        int stdRows = Math.max(1, Math.min(8,
+                (int) Math.floor((availH + rowGap) / (float) (stdCellH + rowGap))));
+        int stdUsedH = stdRows * stdCellH + (stdRows - 1) * rowGap;
+        int stdTop = Math.max(0, (availH - stdUsedH) / 2);
+
+        int innerTotal = Math.max(0, availW - 2 * edge - cols * cellW);
+        int hGap = cols > 1 ? innerTotal / (cols - 1) : 0;
+        int usedW = 2 * edge + cols * cellW + (cols - 1) * hGap;
+        int leftPad = edge + Math.max(0, (availW - usedW) / 2);
+        int usedH = rows * cellH + (rows - 1) * rowGap;
+        int topPad = Math.min(stdTop, Math.max(0, (availH - usedH) / 2));
+        return new GridMetrics(cols, rows, cellW, cellH, hGap, leftPad, topPad);
+    }
+
+    private String gridLayoutKey(Prefs p) {
+        android.util.DisplayMetrics dm = wc.getResources().getDisplayMetrics();
+        return dm.widthPixels + "x" + dm.heightPixels + "@" + dm.density
+                + "|" + p.shadeCardScale() + "|" + p.shadeShowMore();
     }
 
     private View buildAppCell(PackageManager pm, final String comp, String label) {
@@ -1662,8 +2426,11 @@ public class ShadePanel extends FrameLayout {
         super.onAttachedToWindow();
         consoleAttached = true;
         lastTouchAt = SystemClock.uptimeMillis();
+        AudioControl.addListener(quickAudioListener);
+        hideQuickPanel(false);
         main.removeCallbacks(companionIdleReset);
         closeSortMenu();
+        closeSizeMenu();
         cancelPageAnim();
         horizActive = false;
         horizTrack = false;
@@ -1690,15 +2457,32 @@ public class ShadePanel extends FrameLayout {
             main.post(() -> {
                 if (consoleAttached && companion == cp && page == PAGE_COMPANION) cp.onConsoleShown();
             });
+        } else if (page == PAGE_SCREEN && screen != null) {
+            final ScreenPanel sp = screen;
+            main.post(() -> {
+                if (consoleAttached && screen == sp && page == PAGE_SCREEN) sp.onConsoleShown();
+            });
+        } else if (page == PAGE_RECENT) {
+            // Refresh the recent-apps list each time the console is shown.
+            Bg.post(() -> {
+                List<Shell.RootTask> tasks = Shell.getAppTasks();
+                main.post(() -> {
+                    if (consoleAttached && page == PAGE_RECENT && recentAppsView != null) {
+                        rebuildRecentList(tasks);
+                    }
+                });
+            });
         }
         rebuildMenu();
         // Reuse the existing grid when nothing that changes it happened: rebuilding it reloads
         // every app icon and re-renders bitmaps on the main thread during the pull-down reveal.
         boolean needGrid = wasExpanded || appsPage.getChildCount() == 0 || cachedCatalog == null
-                || !catalogKey(new Prefs(app)).equals(cachedCatalogKey);
+                || !catalogKey(new Prefs(app)).equals(cachedCatalogKey)
+                || gridLayoutKey == null
+                || !gridLayoutKey(new Prefs(app)).equals(gridLayoutKey);
         if (needGrid) buildAppsPage();
         else updateFocus();
-        settlePage(page == PAGE_COMPANION ? 1f : 0f);
+        settlePage((float) page);
         if (fullscreen) {
             if (fsHint != null) fsHint.setVisibility(View.GONE);
             post(this::updateGestureExclusion);
@@ -1734,7 +2518,10 @@ public class ShadePanel extends FrameLayout {
     @Override
     protected void onDetachedFromWindow() {
         consoleAttached = false;
+        AudioControl.removeListener(quickAudioListener);
+        hideQuickPanel(false);
         closeSortMenu();
+        closeSizeMenu();
         cancelPageAnim();
         setSlideLayer(false);
         horizActive = false;
@@ -1746,6 +2533,7 @@ public class ShadePanel extends FrameLayout {
         // Console collapsed: remember the reading position but keep the document loaded so the
         // next pull-down resumes exactly where it was (full-screen state included). A long
         // untouched idle ends the session and drops back to the plain 全部应用 tab.
+        // Closing the document field first also dismisses the native input window.
         if (companion != null) companion.onConsoleHidden();
         main.removeCallbacks(companionIdleReset);
         long due = lastTouchAt + COMPANION_IDLE_MS;
@@ -1786,6 +2574,910 @@ public class ShadePanel extends FrameLayout {
         return r;
     }
 
+    // ------------------------------------------------------------------ quick controls (second pull-down)
+
+    private TextView quickText(String text, float size, int color, boolean bold) {
+        TextView t = new TextView(wc);
+        t.setText(text);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        t.setIncludeFontPadding(false);
+        if (bold) t.getPaint().setFakeBoldText(true);
+        return t;
+    }
+
+    private LinearLayout quickCard() {
+        LinearLayout card = new LinearLayout(wc);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFFFFFFFF);
+        bg.setCornerRadius(Util.dp(wc, 20));
+        bg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFE4E8EC);
+        card.setBackground(bg);
+        card.setElevation(Util.dp(wc, 3));
+        int p = Util.dp(wc, 14);
+        card.setPadding(p, p, p, p);
+        return card;
+    }
+
+    private GradientDrawable quickPillBg(boolean soft) {
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(Util.dp(wc, 14));
+        g.setColor(soft ? ACCENT_SOFT : 0xFFFFFFFF);
+        if (!soft) g.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFE0E5E9);
+        return g;
+    }
+
+private int clamp100(int v) {
+        return Math.max(1, Math.min(100, v));
+    }
+
+    private GradientDrawable quickChipBg(boolean selected, boolean warn) {
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(Util.dp(wc, 14));
+        if (warn) {
+            g.setColor(0xFFFFF4E5);
+            g.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFE7B676);
+        } else if (selected) {
+            g.setColor(ACCENT_SOFT);
+            g.setStroke(Math.max(Math.round(Util.dp(wc, 1.2f)), 2), ACCENT);
+        } else {
+            g.setColor(SURFACE_IDLE);
+            g.setStroke(Math.max(1, Util.dp(wc, 1)), STROKE_IDLE);
+        }
+        return g;
+    }
+
+    private void buildQuickPanel() {
+        quickRoot = new FrameLayout(wc);
+        quickRoot.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, PAGE_COLORS));
+        quickRoot.setClickable(true);
+        quickRoot.setVisibility(View.GONE);
+
+        LinearLayout wrap = new LinearLayout(wc);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(Util.dp(wc, 8), Util.dp(wc, 8), Util.dp(wc, 8), Util.dp(wc, 8));
+
+        // Shizuku warning banner — shown at the very top whenever Shizuku isn't running,
+        // because almost every control in this panel (screen power, brightness, cross-screen
+        // moves, media transport) silently degrades without it.
+        quickShizukuBanner = buildShizukuBanner();
+        wrap.addView(quickShizukuBanner, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // Header: title + 返回 pill.
+        LinearLayout header = new LinearLayout(wc);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titleBox = new LinearLayout(wc);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        titleBox.setPadding(Util.dp(wc, 4), 0, 0, 0);
+        titleBox.addView(quickText("快捷控制", 21f, TEXT_MAIN, true));
+        TextView headSub = quickText("亮度 · 声音", 11.5f, TEXT_SUB, false);
+        LinearLayout.LayoutParams hsubLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hsubLp.topMargin = Util.dp(wc, 3);
+        titleBox.addView(headSub, hsubLp);
+        header.addView(titleBox, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView backPill = quickText("返回", 13.5f, ACCENT_DEEP, true);
+        backPill.setGravity(Gravity.CENTER);
+        backPill.setBackground(quickPillBg(true));
+        backPill.setPadding(Util.dp(wc, 18), Util.dp(wc, 9), Util.dp(wc, 18), Util.dp(wc, 9));
+        backPill.setClickable(true);
+        backPill.setOnClickListener(v -> hideQuickPanel(true));
+        header.addView(backPill, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        wrap.addView(header, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // Three cards across the top: 亮度 (3 sliders) | 音量 | 媒体播放.
+        LinearLayout row = new LinearLayout(wc);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        rowLp.topMargin = Util.dp(wc, 10);
+        wrap.addView(row, rowLp);
+
+        // ---- 亮度: 双屏 / 上屏 / 下屏 三条竖排滑杆
+        LinearLayout bright = quickCard();
+        int bpad = Util.dp(wc, 10);
+        bright.setPadding(bpad, Util.dp(wc, 12), bpad, bpad);
+        bright.addView(quickText("亮度", 16f, TEXT_MAIN, true), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout bCols = new LinearLayout(wc);
+        bCols.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bcolsLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        bcolsLp.topMargin = Util.dp(wc, 4);
+        bright.addView(bCols, bcolsLp);
+        bCols.addView(quickBrightCol("双屏", 0), new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        bCols.addView(quickBrightCol("上屏", 1), new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        bCols.addView(quickBrightCol("下屏", 2), new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        LinearLayout.LayoutParams brightLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1.03f);
+        brightLp.setMarginEnd(Util.dp(wc, 6));
+        row.addView(bright, brightLp);
+
+        // ---- 声音（全局音量 + 上屏/下屏音量 + 声音输出）
+        LinearLayout volCard = quickCard();
+        volCard.setPadding(Util.dp(wc, 10), Util.dp(wc, 12), Util.dp(wc, 10), Util.dp(wc, 10));
+
+        // Header: 声音 title + mute pill
+        LinearLayout volHead = new LinearLayout(wc);
+        volHead.setOrientation(LinearLayout.HORIZONTAL);
+        volHead.setGravity(Gravity.CENTER_VERTICAL);
+        volHead.addView(quickText("声音", 16f, TEXT_MAIN, true), new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        quickVolMute = quickText("静音", 13.5f, ACCENT_DEEP, true);
+        quickVolMute.setGravity(Gravity.CENTER);
+        quickVolMute.setBackground(quickPillBg(true));
+        quickVolMute.setPadding(Util.dp(wc, 14), Util.dp(wc, 8), Util.dp(wc, 14), Util.dp(wc, 8));
+        quickVolMute.setClickable(true);
+        quickVolMute.setOnClickListener(v -> {
+            if (quickVolDisc) {
+                refreshQuickAudio();
+                return;
+            }
+            AudioControl.toggleMute(app);
+            refreshQuickAudio();
+        });
+        volHead.addView(quickVolMute, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        volCard.addView(volHead, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // Volume row: global + upper + lower sliders side by side
+        LinearLayout volRow = new LinearLayout(wc);
+        volRow.setOrientation(LinearLayout.HORIZONTAL);
+        volRow.setGravity(Gravity.BOTTOM);
+        LinearLayout.LayoutParams volRowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        volRowLp.topMargin = Util.dp(wc, 6);
+        volCard.addView(volRow, volRowLp);
+
+        // Upper screen volume slider
+        quickVolUpSlider = new VerticalSliderView(wc);
+        quickVolUpSlider.setMax(15);
+        quickVolUpSlider.setContentDescription("上屏媒体音量");
+        quickVolUpSlider.setListener((value, fromUser, done) -> {
+            if (!fromUser) return;
+            Bg.post(() -> ScreenControl.applyVolume(app, Prefs.UPPER_DISPLAY, value));
+            if (done) refreshQuickAudio();
+        });
+        LinearLayout colUp = quickVolCol("上屏", quickVolUpSlider);
+        quickVolUpVal = (TextView) colUp.getChildAt(colUp.getChildCount() - 1);
+        volRow.addView(colUp, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        // Lower screen volume slider
+        quickVolLowSlider = new VerticalSliderView(wc);
+        quickVolLowSlider.setMax(15);
+        quickVolLowSlider.setContentDescription("下屏媒体音量");
+        quickVolLowSlider.setListener((value, fromUser, done) -> {
+            if (!fromUser) return;
+            Bg.post(() -> ScreenControl.applyVolume(app, Prefs.LOWER_DISPLAY, value));
+            if (done) refreshQuickAudio();
+        });
+        LinearLayout colLow = quickVolCol("下屏", quickVolLowSlider);
+        quickVolLowVal = (TextView) colLow.getChildAt(colLow.getChildCount() - 1);
+        LinearLayout.LayoutParams colLowLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        colLowLp.setMarginStart(Util.dp(wc, 6));
+        volRow.addView(colLow, colLowLp);
+
+        // Global volume slider (rightmost)
+        quickVolSlider = new VerticalSliderView(wc);
+        quickVolSlider.setMax(15);
+        quickVolSlider.setContentDescription("全局媒体音量");
+        LinearLayout colGlobal = quickVolCol("全局", quickVolSlider);
+        quickVolGlobalVal = (TextView) colGlobal.getChildAt(colGlobal.getChildCount() - 1);
+        LinearLayout.LayoutParams colGlobalLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        colGlobalLp.setMarginStart(Util.dp(wc, 6));
+        volRow.addView(colGlobal, colGlobalLp);
+
+        // Warning text (disconnect / mute info)
+        quickVolWarn = quickText("", 9.5f, 0xFFB45309, true);
+        quickVolWarn.setGravity(Gravity.CENTER);
+        quickVolWarn.setMaxLines(4);
+        quickVolWarn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wlp.topMargin = Util.dp(wc, 4);
+        volCard.addView(quickVolWarn, wlp);
+
+        LinearLayout.LayoutParams volCardLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.MATCH_PARENT, 1.3f);
+        row.addView(volCard, volCardLp);
+
+        // ---- 声音输出: full-width slim card below the two cards
+        LinearLayout outCard = new LinearLayout(wc);
+        outCard.setOrientation(LinearLayout.HORIZONTAL);
+        outCard.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable outBg = new GradientDrawable();
+        outBg.setColor(0xFFFFFFFF);
+        outBg.setCornerRadius(Util.dp(wc, 18));
+        outBg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFE4E8EC);
+        outCard.setBackground(outBg);
+        outCard.setElevation(Util.dp(wc, 3));
+        outCard.setPadding(Util.dp(wc, 14), Util.dp(wc, 8), Util.dp(wc, 10), Util.dp(wc, 8));
+
+        TextView outTitle = quickText("声音输出", 14f, TEXT_MAIN, true);
+        outCard.addView(outTitle, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        HorizontalScrollView outScroll = new HorizontalScrollView(wc);
+        outScroll.setHorizontalScrollBarEnabled(false);
+        outScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        quickOutputChips = new LinearLayout(wc);
+        quickOutputChips.setOrientation(LinearLayout.HORIZONTAL);
+        quickOutputChips.setGravity(Gravity.CENTER_VERTICAL);
+        outScroll.addView(quickOutputChips, new HorizontalScrollView.LayoutParams(
+                HorizontalScrollView.LayoutParams.WRAP_CONTENT, HorizontalScrollView.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        scrollLp.setMarginStart(Util.dp(wc, 12));
+        outCard.addView(outScroll, scrollLp);
+
+        // Media transport buttons (right side): prev + play + pause + next.
+        // Play and pause are both visible at all times — no icon flipping, no stale-state
+        // flicker. They send one-directional keys (KEYCODE_MEDIA_PLAY / KEYCODE_MEDIA_PAUSE)
+        // so each only acts when the session is in the matching state. A 480ms background poll
+        // dims whichever one is not the current action, purely as a visual hint.
+        LinearLayout mediaBtns = new LinearLayout(wc);
+        mediaBtns.setOrientation(LinearLayout.HORIZONTAL);
+        mediaBtns.setGravity(Gravity.CENTER_VERTICAL);
+        TextView prevBtn = quickText("⏮", 16f, ACCENT_DEEP, true);
+        prevBtn.setGravity(Gravity.CENTER);
+        prevBtn.setPadding(Util.dp(wc, 10), Util.dp(wc, 6), Util.dp(wc, 10), Util.dp(wc, 6));
+        prevBtn.setClickable(true);
+        prevBtn.setOnClickListener(v -> onQuickMediaKey(MediaControl.KEY_PREVIOUS));
+        mediaBtns.addView(prevBtn);
+        quickTransportPlay = quickText("▶", 16f, ACCENT_DEEP, true);
+        quickTransportPlay.setGravity(Gravity.CENTER);
+        quickTransportPlay.setPadding(Util.dp(wc, 10), Util.dp(wc, 6), Util.dp(wc, 10), Util.dp(wc, 6));
+        quickTransportPlay.setClickable(true);
+        quickTransportPlay.setOnClickListener(v -> onQuickMediaKey(MediaControl.KEY_PLAY));
+        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ppLp.setMarginStart(Util.dp(wc, 4));
+        mediaBtns.addView(quickTransportPlay, ppLp);
+        quickTransportPause = quickText("⏸", 16f, ACCENT_DEEP, true);
+        quickTransportPause.setGravity(Gravity.CENTER);
+        quickTransportPause.setPadding(Util.dp(wc, 10), Util.dp(wc, 6), Util.dp(wc, 10), Util.dp(wc, 6));
+        quickTransportPause.setClickable(true);
+        quickTransportPause.setOnClickListener(v -> onQuickMediaKey(MediaControl.KEY_PAUSE));
+        LinearLayout.LayoutParams paLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        paLp.setMarginStart(Util.dp(wc, 2));
+        mediaBtns.addView(quickTransportPause, paLp);
+        TextView nextBtn = quickText("⏭", 16f, ACCENT_DEEP, true);
+        nextBtn.setGravity(Gravity.CENTER);
+        nextBtn.setPadding(Util.dp(wc, 10), Util.dp(wc, 6), Util.dp(wc, 10), Util.dp(wc, 6));
+        nextBtn.setClickable(true);
+        nextBtn.setOnClickListener(v -> onQuickMediaKey(MediaControl.KEY_NEXT));
+        LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        nextLp.setMarginStart(Util.dp(wc, 4));
+        mediaBtns.addView(nextBtn, nextLp);
+        LinearLayout.LayoutParams mediaLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        mediaLp.setMarginStart(Util.dp(wc, 8));
+        outCard.addView(mediaBtns, mediaLp);
+
+        LinearLayout.LayoutParams outLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        outLp.topMargin = Util.dp(wc, 8);
+        wrap.addView(outCard, outLp);
+
+        // Footer hint (also a wide, forgiving area for the swipe-up-to-dismiss gesture).
+        TextView foot = quickText("上滑返回控制台 · 下次在控制台顶部再次下滑可打开", 10.5f, TEXT_SUB, false);
+        foot.setGravity(Gravity.CENTER);
+        foot.setPadding(0, Util.dp(wc, 7), 0, Util.dp(wc, 4));
+        wrap.addView(foot, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        quickRoot.addView(wrap, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        addView(quickRoot, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        quickVolSlider.setListener((value, fromUser, done) -> {
+            if (!fromUser || !quickOpen) return;
+            quickVolTracking = !done;
+            quickAudioGen++;
+            quickVolCur = value;
+            quickVolMuted = value == 0;
+            if (value > 0) {
+                quickVolDisc = false;
+            }
+            if (quickVolGlobalVal != null) {
+                int pct = (int) Math.round(value * 100.0 / quickVolMax);
+                quickVolGlobalVal.setText(pct + "%");
+            }
+            updateQuickMuteBtn();
+            applyQuickWarnText();
+            if (value > 0) {
+                // Chips reflect the cleared disconnect guard too.
+                rebuildQuickOutputChips();
+            }
+            quickPendingVol = value;
+            main.removeCallbacks(quickVolTask);
+            main.postDelayed(quickVolTask, done ? 0 : 60);
+        });
+    }
+
+    private LinearLayout quickBrightCol(String label, final int which) {
+        LinearLayout col = new LinearLayout(wc);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView lab = quickText(label, 12.5f, TEXT_MAIN, true);
+        lab.setGravity(Gravity.CENTER);
+        col.addView(lab, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        VerticalSliderView sv = new VerticalSliderView(wc);
+        sv.setMax(100);
+        sv.setContentDescription(label + "亮度");
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        slp.topMargin = Util.dp(wc, 3);
+        slp.bottomMargin = Util.dp(wc, 3);
+        col.addView(sv, slp);
+        TextView val = quickText("75%", 13.5f, ACCENT_DEEP, true);
+        val.setGravity(Gravity.CENTER);
+        col.addView(val, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        if (which == 0) { quickBrightBoth = sv; quickBrightBothVal = val; }
+        else if (which == 1) { quickBrightUp = sv; quickBrightUpVal = val; }
+        else { quickBrightLow = sv; quickBrightLowVal = val; }
+        sv.setListener((value, fromUser, done) -> onQuickBrightChanged(which, value, fromUser, done));
+        return col;
+    }
+
+    /** Builds a vertical volume slider column with label + slider + percentage value. */
+    private LinearLayout quickVolCol(String label, VerticalSliderView sv) {
+        LinearLayout col = new LinearLayout(wc);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView lab = quickText(label, 12.5f, TEXT_MAIN, true);
+        lab.setGravity(Gravity.CENTER);
+        col.addView(lab, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        slp.topMargin = Util.dp(wc, 3);
+        slp.bottomMargin = Util.dp(wc, 3);
+        col.addView(sv, slp);
+        TextView val = quickText("40%", 13.5f, ACCENT_DEEP, true);
+        val.setGravity(Gravity.CENTER);
+        col.addView(val, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return col;
+    }
+
+    private void onQuickBrightChanged(int which, int value, boolean fromUser, boolean done) {
+        if (!fromUser || !quickOpen) return;
+        quickBrightTracking = !done;
+        quickBrightGen++;
+        if (which == 0) {
+            quickBrightBothCur = value;
+            quickBrightUpper = value;
+            quickBrightLower = value;
+            quickPendingBrightBoth = value;
+            quickPendingBrightUp = -1;
+            quickPendingBrightLow = -1;
+        } else if (which == 1) {
+            quickBrightUpper = value;
+            quickBrightBothCur = Math.round((quickBrightUpper + quickBrightLower) / 2f);
+            quickPendingBrightBoth = -1;
+            quickPendingBrightUp = value;
+            quickPendingBrightLow = -1;
+        } else {
+            quickBrightLower = value;
+            quickBrightBothCur = Math.round((quickBrightUpper + quickBrightLower) / 2f);
+            quickPendingBrightBoth = -1;
+            quickPendingBrightUp = -1;
+            quickPendingBrightLow = value;
+        }
+        setQuickBrightViews();
+        main.removeCallbacks(quickBrightTask);
+        main.postDelayed(quickBrightTask, done ? 0 : 70);
+    }
+
+    private void setQuickBrightViews() {
+        if (quickBrightBoth != null) quickBrightBoth.setValue(quickBrightBothCur);
+        if (quickBrightUp != null) quickBrightUp.setValue(quickBrightUpper);
+        if (quickBrightLow != null) quickBrightLow.setValue(quickBrightLower);
+        if (quickBrightBothVal != null) quickBrightBothVal.setText(quickBrightBothCur + "%");
+        if (quickBrightUpVal != null) quickBrightUpVal.setText(quickBrightUpper + "%");
+        if (quickBrightLowVal != null) quickBrightLowVal.setText(quickBrightLower + "%");
+    }
+
+    private TextView quickMediaBtn(String label, boolean primary) {
+        TextView b = quickText(label, 12.5f, primary ? ACCENT_DEEP : TEXT_MAIN, primary);
+        b.setGravity(Gravity.CENTER);
+        b.setSingleLine(true);
+        b.setIncludeFontPadding(false);
+        b.setClickable(true);
+        b.setBackground(quickChipBg(primary, false));
+        b.setPadding(Util.dp(wc, 4), 0, Util.dp(wc, 4), 0);
+        return b;
+    }
+
+    private void updateQuickMuteBtn() {
+        if (quickVolMute == null) return;
+        quickVolMute.setText(quickVolDisc ? "已静音" : (quickVolMuted ? "恢复" : "静音"));
+        quickVolMute.setAlpha(quickVolDisc ? 0.7f : 1f);
+    }
+
+    private void applyQuickWarnText() {
+        if (quickVolWarn == null) return;
+        if (quickOutputMsg != null && !quickOutputMsg.isEmpty()) {
+            quickVolWarn.setVisibility(View.VISIBLE);
+            quickVolWarn.setText(quickOutputMsg);
+            return;
+        }
+        if (quickVolDisc) {
+            String label = quickDiscLabel.isEmpty() ? "耳机" : quickDiscLabel;
+            quickVolWarn.setVisibility(View.VISIBLE);
+            quickVolWarn.setText(label + "已断开\n已停止播放 · 扬声器已静音");
+        } else {
+            quickVolWarn.setVisibility(View.GONE);
+        }
+    }
+
+    private void showQuickPanel() {
+        // Legacy instant-open path (kept for callers that don't want follow-finger).
+        if (quickOpen || quickRoot == null || !consoleAttached) return;
+        beginQuickFollow(swipeDownY);
+        settleQuickPanelOpen();
+    }
+
+    /**
+     * Enter follow-finger mode: prepare the quick panel data and show it hidden just
+     * above the console, so the next MOVE events translate it down proportionally.
+     */
+    private void beginQuickFollow(float startY) {
+        if (quickOpen || quickRoot == null || !consoleAttached) return;
+        closeSortMenu();
+        closeSizeMenu();
+        closeTargetChooser();
+        quickOpen = true;
+        quickTrack = false;
+        quickDismissTrack = false;
+        quickBrightTracking = false;
+        quickVolTracking = false;
+        quickOutputMsg = null;
+
+        // Immediately show the last known values; live values are read right after.
+        quickBrightUpper = clamp100(ScreenControl.savedBrightness(app, Prefs.UPPER_DISPLAY));
+        quickBrightLower = clamp100(ScreenControl.savedBrightness(app, Prefs.LOWER_DISPLAY));
+        quickBrightBothCur = Math.round((quickBrightUpper + quickBrightLower) / 2f);
+        setQuickBrightViews();
+
+        quickVolMax = Math.max(1, AudioControl.maxVolume(app));
+        quickVolSlider.setMax(quickVolMax);
+        quickVolDisc = AudioControl.isDisconnectMuted(app);
+        quickDiscLabel = "";
+        quickVolMuted = quickVolDisc || AudioControl.isManualMuted(app);
+        quickVolCur = quickVolMuted ? 0 : AudioControl.baseVolume(app);
+        quickVolSlider.setValue(quickVolCur);
+        if (quickVolGlobalVal != null) {
+            int pct = (int) Math.round(quickVolCur * 100.0 / quickVolMax);
+            quickVolGlobalVal.setText(pct + "%");
+        }
+        updateQuickMuteBtn();
+        applyQuickWarnText();
+
+        // Media: placeholder first, then live session info from dumpsys media_session.
+        quickMediaObj = new MediaControl.State();
+        applyQuickMedia(quickMediaObj);
+
+        // Show panel hidden just above its resting position; MOVE events will slide it in.
+        quickRoot.animate().cancel();
+        quickRoot.setVisibility(View.VISIBLE);
+        quickFollowing = true;
+        quickFollowBaseY = startY;
+        float hiddenOffset = -Util.dp(wc, 240);
+        quickRoot.setAlpha(0f);
+        quickRoot.setTranslationY(hiddenOffset);
+
+        refreshQuickBrightness();
+        refreshQuickAudio();
+        refreshQuickMedia();
+        main.removeCallbacks(quickMediaPoller);
+        main.postDelayed(quickMediaPoller, 1600);
+    }
+
+    /**
+     * Settle the quick panel into its fully-open resting position with a short animation.
+     */
+    private void settleQuickPanelOpen() {
+        if (quickRoot == null) return;
+        // The user has discovered the pull-down; hide the hint bar for future visits.
+        app.getSharedPreferences("duo", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("quickPullHintDismissed", true).apply();
+        if (sheetBody != null) {
+            for (int i = 0; i < sheetBody.getChildCount(); i++) {
+                View child = sheetBody.getChildAt(i);
+                if (child instanceof TextView && "⌄ 顶部再次下拉展开快捷控制".contentEquals(((TextView) child).getText())) {
+                    child.setVisibility(View.GONE);
+                }
+            }
+        }
+        quickRoot.animate().cancel();
+        quickRoot.animate().alpha(1f).translationY(0f)
+                .setDuration(180)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                .start();
+    }
+
+    /**
+     * Reject the follow gesture: slide the quick panel back up and hide it.
+     */
+    private void cancelQuickPanelFollow() {
+        if (quickRoot == null) return;
+        quickOpen = false;
+        quickRoot.animate().cancel();
+        quickRoot.animate().alpha(0f).translationY(-Util.dp(wc, 240))
+                .setDuration(140)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                .withEndAction(() -> {
+                    if (!quickOpen && quickRoot != null) quickRoot.setVisibility(View.GONE);
+                })
+                .start();
+        main.removeCallbacks(quickMediaPoller);
+    }
+
+    private void hideQuickPanel(boolean animate) {
+        if (quickRoot == null) return;
+        boolean wasOpen = quickOpen;
+        quickOpen = false;
+        quickTrack = false;
+        quickActive = false;
+        quickDismissTrack = false;
+        quickBrightTracking = false;
+        quickVolTracking = false;
+        main.removeCallbacks(quickMediaPoller);
+        main.removeCallbacks(quickMediaRefreshTask);
+        main.removeCallbacks(quickOutputMsgClear);
+        quickRoot.animate().cancel();
+        if (!animate || !wasOpen) {
+            quickRoot.setVisibility(View.GONE);
+            return;
+        }
+        quickRoot.animate().alpha(0f).translationY(-Util.dp(wc, 14))
+                .setDuration(130)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                .withEndAction(() -> {
+                    if (!quickOpen && quickRoot != null) quickRoot.setVisibility(View.GONE);
+                }).start();
+    }
+
+    private void refreshQuickBrightness() {
+        if (!quickOpen || quickRoot == null) return;
+        final int gen = ++quickBrightGen;
+        Bg.post(() -> {
+            int b0 = ScreenControl.readBrightness(app, Prefs.UPPER_DISPLAY);
+            int b2 = ScreenControl.readBrightness(app, Prefs.LOWER_DISPLAY);
+            main.post(() -> {
+                if (!quickOpen || gen != quickBrightGen || quickBrightTracking) return;
+                if (b0 > 0) quickBrightUpper = clamp100(b0);
+                if (b2 > 0) quickBrightLower = clamp100(b2);
+                quickBrightBothCur = Math.round((quickBrightUpper + quickBrightLower) / 2f);
+                setQuickBrightViews();
+            });
+        });
+    }
+
+    private void refreshQuickAudio() {
+        if (!quickOpen || quickRoot == null) return;
+        final int gen = ++quickAudioGen;
+        Bg.post(() -> {
+            final AudioControl.State st = AudioControl.readState(app);
+            final ScreenControl.State scState = ScreenControl.readState(app);
+            main.post(() -> {
+                if (!quickOpen || gen != quickAudioGen) return;
+                applyQuickAudio(st, scState);
+            });
+        });
+    }
+
+    private void applyQuickAudio(AudioControl.State st, ScreenControl.State scState) {
+        quickVolMax = Math.max(1, st.max);
+        quickVolDisc = st.disconnectMuted;
+        quickDiscLabel = st.disconnectLabel == null ? "" : st.disconnectLabel;
+        quickVolMuted = st.muted;
+        if (quickVolSlider != null) {
+            quickVolSlider.setMax(quickVolMax);
+            if (!quickVolTracking) {
+                quickVolCur = st.muted ? 0 : st.volume;
+                quickVolSlider.setValue(quickVolCur);
+            }
+            if (quickVolGlobalVal != null) {
+                int pct = (int) Math.round(quickVolCur * 100.0 / quickVolMax);
+                quickVolGlobalVal.setText(pct + "%");
+            }
+        }
+        // Upper/lower screen volume (real values from ScreenControl)
+        if (quickVolUpSlider != null && scState != null) {
+            quickVolUpSlider.setMax(scState.volUpperMax);
+            quickVolUpSlider.setValue(scState.volUpper);
+            if (quickVolUpVal != null) {
+                int pct = (int) Math.round(scState.volUpper * 100.0 / Math.max(1, scState.volUpperMax));
+                quickVolUpVal.setText(pct + "%");
+            }
+        }
+        if (quickVolLowSlider != null && scState != null) {
+            quickVolLowSlider.setMax(scState.volLowerMax);
+            quickVolLowSlider.setValue(scState.volLower);
+            if (quickVolLowVal != null) {
+                int pct = (int) Math.round(scState.volLower * 100.0 / Math.max(1, scState.volLowerMax));
+                quickVolLowVal.setText(pct + "%");
+            }
+        }
+        updateQuickMuteBtn();
+        applyQuickWarnText();
+        quickSelPref = st.selectedPref == null ? AudioControl.KEY_AUTO : st.selectedPref;
+        quickAudioDevices.clear();
+        if (st.devices != null) quickAudioDevices.addAll(st.devices);
+        rebuildQuickOutputChips();
+    }
+
+    private void rebuildQuickOutputChips() {
+        if (quickOutputChips == null) return;
+        quickOutputChips.removeAllViews();
+        List<String[]> entries = new ArrayList<>(); // {key, label, warn}
+        entries.add(new String[]{AudioControl.KEY_AUTO, "自动", "0"});
+        boolean selectedExternalConnected = false;
+        for (AudioControl.Device d : quickAudioDevices) {
+            if (d.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) continue;
+            String label = d.label;
+            if (!d.name.isEmpty() && !d.name.equals(label)) label = label + " · " + d.name;
+            if (label.length() > 10) label = label.substring(0, 9) + "…";
+            if (d.key().equals(quickSelPref)) selectedExternalConnected = true;
+            entries.add(new String[]{d.key(), label, "0"});
+        }
+        // Keep the speaker available even when the device list is empty (e.g. no Shizuku yet).
+        entries.add(1, new String[]{AudioControl.KEY_SPEAKER, "扬声器", "0"});
+        if (quickVolDisc && !AudioControl.KEY_AUTO.equals(quickSelPref)
+                && !AudioControl.KEY_SPEAKER.equals(quickSelPref) && !selectedExternalConnected) {
+            String label = quickDiscLabel.isEmpty() ? "耳机" : quickDiscLabel;
+            entries.add(new String[]{quickSelPref, label + "（已断开）", "1"});
+        }
+        for (int i = 0; i < entries.size(); i++) {
+            String[] e = entries.get(i);
+            final String key = e[0];
+            final boolean warn = "1".equals(e[2]);
+            final boolean selected = key.equals(quickSelPref) && !warn;
+            TextView chip = quickText(e[1], 12.5f,
+                    warn ? 0xFFB45309 : (selected ? ACCENT_DEEP : TEXT_MAIN), selected || warn);
+            chip.setGravity(Gravity.CENTER);
+            chip.setSingleLine(true);
+            chip.setIncludeFontPadding(false);
+            chip.setClickable(true);
+            chip.setMinHeight(Util.dp(wc, 38));
+            chip.setPadding(Util.dp(wc, 12), Util.dp(wc, 7), Util.dp(wc, 12), Util.dp(wc, 7));
+            chip.setBackground(quickChipBg(selected, warn));
+            chip.setOnClickListener(v -> quickPickOutput(key, warn));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.setMarginStart(Util.dp(wc, 7));
+            quickOutputChips.addView(chip, lp);
+        }
+    }
+
+    private void quickPickOutput(final String key, boolean warn) {
+        if (quickAudioBusy) return;
+        if (warn) {
+            showQuickOutputMsg("耳机已断开，重新连接后会自动恢复");
+            return;
+        }
+        if (!ShizukuExec.hasPermission()) {
+            showQuickOutputMsg("需要 Shizuku 授权才能切换输出设备");
+            return;
+        }
+        if (key.equals(quickSelPref) && !quickVolDisc) return;
+        quickAudioBusy = true;
+        showQuickOutputMsg("正在切换输出设备…");
+        AudioControl.selectOutput(app, key, err -> {
+            quickAudioBusy = false;
+            if (err != null && !err.isEmpty()) showQuickOutputMsg(err);
+            else showQuickOutputMsg("输出设备已切换");
+            refreshQuickAudio();
+        });
+    }
+
+    private void showQuickOutputMsg(String msg) {
+        quickOutputMsg = msg;
+        applyQuickWarnText();
+        main.removeCallbacks(quickOutputMsgClear);
+        main.postDelayed(quickOutputMsgClear, 2200);
+    }
+
+    // ---- media card
+
+    private void applyQuickMedia(MediaControl.State st) {
+        quickMediaObj = st;
+        boolean has = st.hasSession;
+        boolean playing = has && st.playing();
+        String title;
+        String sub;
+        if (has) {
+            title = st.title.isEmpty() ? (st.appLabel.isEmpty() ? "媒体会话" : st.appLabel) : st.title;
+            sub = st.appLabel == null ? "" : st.appLabel;
+            if (!st.artist.isEmpty()) sub = sub.isEmpty() ? st.artist : sub + " · " + st.artist;
+            if (sub.isEmpty()) sub = playing ? "正在播放" : "已暂停";
+        } else {
+            title = "暂无正在播放的媒体";
+            sub = "在上屏播放音乐或视频后可在这里控制";
+        }
+        if (quickMediaTitle != null) quickMediaTitle.setText(title);
+        if (quickMediaSub != null) quickMediaSub.setText(sub);
+        if (quickMediaState != null) {
+            quickMediaState.setText(!has ? "未播放" : (playing ? "正在播放" : "已暂停"));
+            GradientDrawable g = new GradientDrawable();
+            g.setCornerRadius(Util.dp(wc, 10));
+            g.setColor(playing ? ACCENT_SOFT : SURFACE_IDLE);
+            quickMediaState.setBackground(g);
+            quickMediaState.setTextColor(playing ? ACCENT_DEEP : TEXT_SUB);
+        }
+        if (quickMediaPlay != null) {
+            quickMediaPlay.setText(playing ? "暂停" : "播放");
+        }
+        if (quickTransportPlay != null && quickTransportPause != null) {
+            // Both buttons are always visible; just dim the one that isn't the current action
+            // so the user gets a hint without us having to flip icons around.
+            quickTransportPlay.setAlpha(!has ? 0.6f : (playing ? 0.35f : 1f));
+            quickTransportPause.setAlpha(!has ? 0.6f : (playing ? 1f : 0.35f));
+        }
+    }
+
+    private void refreshQuickMedia() {
+        if (!quickOpen || quickRoot == null) return;
+        refreshShizukuBanner();
+        final int gen = ++quickMediaGen;
+        Bg.post(() -> {
+            final MediaControl.State st = MediaControl.readState(app);
+            main.post(() -> {
+                if (!quickOpen || gen != quickMediaGen) return;
+                applyQuickMedia(st);
+            });
+        });
+    }
+
+    private void onQuickMediaKey(int keyCode) {
+        if (!quickOpen) return;
+        // Fire the key straight away — no optimistic icon flipping needed, play/pause are
+        // both visible as permanent buttons. A background poll after 480ms refreshes which
+        // of the two is dimmed to match the real playback state.
+        MediaControl.sendKey(app, keyCode);
+        main.removeCallbacks(quickMediaRefreshTask);
+        main.postDelayed(quickMediaRefreshTask, 480);
+    }
+
+    // ---- Shizuku banner
+
+    /** Builds the orange warning card shown at the top of the quick panel when Shizuku is off. */
+    private LinearLayout buildShizukuBanner() {
+        LinearLayout card = new LinearLayout(wc);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFFFFF3D6);
+        bg.setCornerRadius(Util.dp(wc, 14));
+        bg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFE7C67A);
+        card.setBackground(bg);
+        int ph = Util.dp(wc, 14);
+        int pv = Util.dp(wc, 10);
+        card.setPadding(ph, pv, ph, pv);
+
+        TextView title = quickText("⚠ Shizuku 未启动", 15f, 0xFF8A5A12, true);
+        card.addView(title);
+
+        TextView body = quickText(
+                "双屏开关、亮度、跨屏流转、媒体键等大部分功能需要 Shizuku 授权。请打开 Shizuku App 启动服务，然后回到这里点「授权」。",
+                11.5f, 0xFF8A5A12, false);
+        body.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = Util.dp(wc, 6);
+        card.addView(body, blp);
+
+        LinearLayout btnRow = new LinearLayout(wc);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        brlp.topMargin = Util.dp(wc, 10);
+        card.addView(btnRow, brlp);
+
+        TextView open = quickText("打开 Shizuku", 13f, 0xFFFFFFFF, true);
+        open.setGravity(Gravity.CENTER);
+        open.setClickable(true);
+        GradientDrawable obg = new GradientDrawable();
+        obg.setColor(0xFFB45309);
+        obg.setCornerRadius(Util.dp(wc, 10));
+        open.setBackground(obg);
+        open.setPadding(Util.dp(wc, 14), Util.dp(wc, 8), Util.dp(wc, 14), Util.dp(wc, 8));
+        open.setOnClickListener(v -> {
+            try {
+                Intent i = app.getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
+                if (i != null) {
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    app.startActivity(i);
+                }
+            } catch (Throwable ignored) { }
+        });
+        btnRow.addView(open, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView dismiss = quickText("知道了", 13f, 0xFF8A5A12, false);
+        dismiss.setGravity(Gravity.CENTER);
+        dismiss.setClickable(true);
+        GradientDrawable dbg = new GradientDrawable();
+        dbg.setColor(0x00000000);
+        dbg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFE7C67A);
+        dbg.setCornerRadius(Util.dp(wc, 10));
+        dismiss.setBackground(dbg);
+        dismiss.setPadding(Util.dp(wc, 14), Util.dp(wc, 8), Util.dp(wc, 14), Util.dp(wc, 8));
+        dismiss.setOnClickListener(v -> card.setVisibility(View.GONE));
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        dLp.setMarginStart(Util.dp(wc, 8));
+        btnRow.addView(dismiss, dLp);
+
+        card.setVisibility(View.GONE);
+        return card;
+    }
+
+    /** Show / hide the banner based on the current Shizuku state. */
+    private void refreshShizukuBanner() {
+        if (quickShizukuBanner == null) return;
+        boolean alive = ShizukuExec.isBinderAlive();
+        boolean granted = alive && ShizukuExec.hasPermission();
+        // Only nag when Shizuku isn't running at all (alive=false). If it's alive but not
+        // yet granted, the MainActivity row already prompts — don't double-nag here.
+        quickShizukuBanner.setVisibility(!alive ? View.VISIBLE : View.GONE);
+    }
+
+    private boolean pointInQuickSlider(float x, float y) {
+        return pointInView(quickBrightBoth, x, y) || pointInView(quickBrightUp, x, y)
+                || pointInView(quickBrightLow, x, y) || pointInView(quickVolSlider, x, y);
+    }
+
+    private boolean pointInView(View v, float x, float y) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return false;
+        Rect r = new Rect();
+        v.getDrawingRect(r);
+        offsetDescendantRectToMyCoords(v, r);
+        return r.contains((int) x, (int) y);
+    }
+
+    /** True when the current page's content is scrolled to its very top (or is not scrollable). */
+    private boolean pageContentAtTop() {
+        switch (page) {
+            case PAGE_RECENT:
+                return recentAppsView instanceof ScrollView
+                        && ((ScrollView) recentAppsView).getScrollY() <= 0;
+            case PAGE_APPS:
+                return appScroll != null && appScroll.getScrollY() <= 0;
+            case PAGE_SCREEN:
+                return screen != null && screen.getScrollY() <= 0;
+            case PAGE_COMPANION:
+                return companion == null || companion.isContentAtTop();
+            default:
+                return false;
+        }
+    }
+
     /**
      * Follow-finger gestures: swipe-up collapse from the bottom strip; horizontal page drag
      * between 全部应用 / 文档助手 (pages follow the finger, then settle with an animation); and,
@@ -1804,13 +3496,24 @@ public class ShadePanel extends FrameLayout {
                 edgeActive = false;
                 edgeDone = false;
                 edgeDir = 0;
+                quickTrack = false;
+                quickActive = false;
+                quickDismissTrack = false;
                 dragBaseP = pageProgress;
+                if (quickOpen) {
+                    // Quick controls are open: only vertical sliders / buttons handle touches;
+                    // a swipe up starting on any non-slider area dismisses the menu.
+                    quickDismissTrack = !pointInQuickSlider(ev.getX(), ev.getY());
+                    swipeTrack = false;
+                    horizTrack = false;
+                    return false;
+                }
                 // Only a swipe-up starting in the bottom strip retracts the whole console,
                 // in every state (collapsed, expanded, drag-to-reorder). Everywhere else the
                 // gesture belongs to the grid (scroll / drag / tap), never to the collapse.
                 int h = getHeight();
                 int bottomZone = Math.max(Util.dp(wc, 64), (int) (h * 0.09f));
-                swipeTrack = sortMenu == null && h > 0 && swipeDownY >= h - bottomZone;
+                swipeTrack = sortMenu == null && sizeMenu == null && h > 0 && swipeDownY >= h - bottomZone;
                 // In full-screen reading, a touch starting on the left / right edge may be an
                 // inward swipe that leaves full-screen.
                 int wpx = getWidth();
@@ -1820,11 +3523,47 @@ public class ShadePanel extends FrameLayout {
                     else if (swipeDownX >= wpx - zone) { edgeDir = -1; edgeTrack = true; }
                 }
                 // A horizontal drag slides between the 全部应用 / 文档助手 pages (not in full-screen).
-                horizTrack = !fullscreen && sortMenu == null && targetChooser == null && !appDragging
+                horizTrack = !fullscreen && sortMenu == null && sizeMenu == null && targetChooser == null && !appDragging
                         && pageAnimator == null;
+                // A second pull-down (from the console header/tabs, or from the top of any page's
+                // content when it is already scrolled to the top) opens the quick controls.
+                boolean clean = sortMenu == null && sizeMenu == null && targetChooser == null
+                        && !appDragging && pageAnimator == null && !swipeTrack;
+                int topZone = Util.dp(wc, 118);
+                boolean fromTopChrome = swipeDownY <= topZone;
+                boolean contentAtTop = !fullscreen && pageContentAtTop();
+                quickTrack = clean && (fromTopChrome || contentAtTop);
                 return false;
 
             case MotionEvent.ACTION_MOVE:
+                if (quickOpen) {
+                    if (quickDismissTrack) {
+                        float up = swipeDownY - ev.getY();
+                        float dx = Math.abs(ev.getX() - swipeDownX);
+                        if (up > Util.dp(wc, 26) && up > dx * 1.1f) {
+                            quickDismissTrack = false;
+                            quickActive = true;
+                            hideQuickPanel(true);
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                if (quickTrack && !appDragging) {
+                    float qdy = ev.getY() - swipeDownY;
+                    float qdx = Math.abs(ev.getX() - swipeDownX);
+                    if (qdy > Util.dp(wc, 14) && qdy > qdx * 1.15f) {
+                        quickTrack = false;
+                        quickActive = true;
+                        swipeTrack = false;
+                        horizTrack = false;
+                        edgeTrack = false;
+                        // Start follow-finger mode: reveal the quick panel proportionally
+                        // to the remaining drag, then settle on release.
+                        beginQuickFollow(ev.getY());
+                        return true;
+                    }
+                }
                 if (edgeTrack && fullscreen) {
                     float edx = (ev.getX() - swipeDownX) * edgeDir;
                     float edy = Math.abs(ev.getY() - swipeDownY);
@@ -1872,6 +3611,8 @@ public class ShadePanel extends FrameLayout {
                 swipeTrack = false;
                 horizTrack = false;
                 edgeTrack = false;
+                quickTrack = false;
+                quickDismissTrack = false;
                 return false;
 
             default:
@@ -1881,6 +3622,35 @@ public class ShadePanel extends FrameLayout {
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
+        if (quickActive) {
+            int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_MOVE && quickFollowing) {
+                // Follow finger: translate the quick panel downward by the extra drag.
+                float extraDy = ev.getY() - quickFollowBaseY;
+                float hiddenOffset = -Util.dp(wc, 240); // fully hidden above the panel
+                float reveal = Math.max(0, Math.min(-hiddenOffset, extraDy));
+                if (quickRoot != null) {
+                    quickRoot.setTranslationY(hiddenOffset + reveal);
+                    quickRoot.setAlpha(Math.max(0f, Math.min(1f, reveal / (-hiddenOffset))));
+                }
+                return true;
+            }
+            if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                quickActive = false;
+                if (quickFollowing) {
+                    quickFollowing = false;
+                    float extraDy = ev.getY() - quickFollowBaseY;
+                    // Reveal more than half the hidden offset → expand; otherwise collapse.
+                    boolean expand = extraDy > Util.dp(wc, 120) || act == MotionEvent.ACTION_CANCEL && false;
+                    if (expand) {
+                        settleQuickPanelOpen();
+                    } else {
+                        cancelQuickPanelFollow();
+                    }
+                }
+            }
+            return true;
+        }
         if (edgeActive) {
             int act = ev.getActionMasked();
             if (act == MotionEvent.ACTION_MOVE) {
@@ -1899,13 +3669,8 @@ public class ShadePanel extends FrameLayout {
             int act = ev.getActionMasked();
             final int pw = pageStack != null ? pageStack.getWidth() : 0;
             if (act == MotionEvent.ACTION_MOVE) {
-                if (pw > 0) {
-                    float dx = ev.getX() - swipeDownX;
-                    float np = dragBaseP - dx / (float) pw;
-                    if (np < 0f) np *= 0.22f;                 // rubber band past the left page
-                    else if (np > 1f) np = 1f + (np - 1f) * 0.22f;  // past the right page
-                    layoutPages(np);
-                }
+                // No follow-finger layout: just track the raw drag distance.
+                // Pages switch on release (no horizontal translation, WebView stays untouched).
                 return true;
             }
             if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
@@ -1916,33 +3681,35 @@ public class ShadePanel extends FrameLayout {
                     vt.computeCurrentVelocity(1000);
                     vx = vt.getXVelocity();
                 }
-                float raw = pageProgress;
-                float base = Math.max(0f, Math.min(1f, dragBaseP));
-                float travel = raw - base;
                 float density = wc.getResources().getDisplayMetrics().density;
-                int desired;
-                if (raw <= -0.01f) {
-                    desired = PAGE_APPS;                      // pulled past the left edge: spring back
-                } else if (raw >= 1.01f) {
-                    desired = PAGE_COMPANION;                 // pulled past the right edge: spring back
-                } else if (travel <= -0.28f) {
-                    desired = PAGE_APPS;                      // dragged far enough to the right
-                } else if (travel >= 0.28f) {
-                    desired = PAGE_COMPANION;                 // dragged far enough to the left
-                } else if (Math.abs(travel) < 0.001f) {
+                int desired = page;
+                // Edge guard: at the leftmost page, a rightward swipe goes nowhere;
+                // at the rightmost page, a leftward swipe goes nowhere.
+                boolean atLeftEdge = (page == PAGE_RECENT);
+                boolean atRightEdge = (page == PAGE_LAST);
+                // Distance threshold: dragged ~40dp horizontally → switch page.
+                float dist = Math.abs(dx);
+                float thresh = Util.dp(wc, 40);
+                if (act == MotionEvent.ACTION_CANCEL) {
                     desired = page;
+                } else if (atLeftEdge && dx > 0) {
+                    desired = page;                              // already at leftmost
+                } else if (atRightEdge && dx < 0) {
+                    desired = page;                              // already at rightmost
+                } else if (vx > 340f * density) {
+                    desired = Math.max(PAGE_RECENT, page - 1);   // quick flick left
+                } else if (vx < -340f * density) {
+                    desired = Math.min(PAGE_LAST, page + 1);     // quick flick right
+                } else if (dist > thresh) {
+                    desired = (dx < 0) ? Math.min(PAGE_LAST, page + 1)
+                                       : Math.max(PAGE_RECENT, page - 1);
+                }
+                if (desired != page) {
+                    commitPageState(desired);
+                    animatePageTo((float) desired);
                 } else {
-                    desired = raw > 0.5f ? PAGE_COMPANION : PAGE_APPS;
+                    settlePage((float) desired);
                 }
-                // A quick flick switches even before a third of the page has travelled.
-                if (act == MotionEvent.ACTION_UP) {
-                    float fling = 340f * density;
-                    if (vx > fling) desired = PAGE_APPS;
-                    else if (vx < -fling) desired = PAGE_COMPANION;
-                }
-                if (act == MotionEvent.ACTION_CANCEL) desired = page;
-                if (desired != page) commitPageState(desired);
-                animatePageTo(desired == PAGE_COMPANION ? 1f : 0f);
                 return true;
             }
             return true;

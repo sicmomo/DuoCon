@@ -16,6 +16,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -60,6 +61,12 @@ public class CompanionPanel extends FrameLayout {
         void onHeaderChanged();
         /** Reader header "全屏" tapped: expand the open document to the whole lower display. */
         void onRequestFullscreen();
+        /**
+         * An input / textarea inside an HTML document gained or lost focus. The console window is
+         * non-focusable, so the host shows a small native input bar with the IME when this is true
+         * and forwards typed text back into the field.
+         */
+        void onHtmlInputFocus(boolean focused, String value, String hint, int topPx);
     }
 
     private static final int TEXT_MAIN = 0xFF2A3138;
@@ -99,6 +106,11 @@ public class CompanionPanel extends FrameLayout {
     private ScrollView readerScroll;
     private TextView txtView;
     private WebView webView;
+    /** True between JS focusin on an editable field and its focusout. */
+    private boolean htmlInputActive;
+    private String htmlInputValue = "";
+    private String htmlInputHint = "";
+    private int htmlInputTopDip = 0;
 
     // PDF: lazily rendered page bitmaps in one vertical scroll view
     private LinearLayout pdfPages;
@@ -158,6 +170,17 @@ public class CompanionPanel extends FrameLayout {
         }
     }
 
+    /** True when the visible companion content (file list / reader / WebView) is at its very top. */
+    public boolean isContentAtTop() {
+        if (webView != null) return webView.getScrollY() <= 0;
+        if (readerScroll != null) return readerScroll.getScrollY() <= 0;
+        if (contentBox != null && contentBox.getChildCount() > 0) {
+            View c = contentBox.getChildAt(0);
+            if (c instanceof ScrollView) return ((ScrollView) c).getScrollY() <= 0;
+        }
+        return true;
+    }
+
     /**
      * The console window is detached while collapsed and re-attached on the next pull-down. A
      * WebView kept alive across that detach/attach cycle can keep showing a stale blank frame in
@@ -185,12 +208,73 @@ public class CompanionPanel extends FrameLayout {
 
     /** Console was collapsed: remember the reading position, keep the document loaded. */
     public void onConsoleHidden() {
+        blurHtmlInput();
         savePosNow();
     }
 
     /** Switched to the "全部应用" tab: same as hiding the console. */
     public void onPageHidden() {
+        blurHtmlInput();
         savePosNow();
+    }
+
+    /** Push text typed in the native input bar into the focused field of the document. */
+    public void syncHtmlInput(String text) {
+        WebView wv = webView;
+        if (wv == null) return;
+        String q = org.json.JSONObject.quote(text == null ? "" : text);
+        try {
+            wv.evaluateJavascript("(function(){var e=window.__duoLast;if(!e)return;"
+                    + "e.value=" + q + ";"
+                    + "try{e.dispatchEvent(new Event('input',{bubbles:true}));}catch(_){}})();", null);
+        } catch (Throwable ignored) { }
+    }
+
+    /** Blur the active field inside an HTML document (fires the JS focusout hooks). */
+    public void blurHtmlInput() {
+        WebView wv = webView;
+        if (wv != null) {
+            try {
+                wv.evaluateJavascript("(function(){var e=window.__duoLast;"
+                        + "if(e&&e.blur){try{e.blur();}catch(_){}}})();", null);
+            } catch (Throwable ignored) { }
+        }
+        reportHtmlInput(false);
+    }
+
+    private void reportHtmlInput(boolean active) {
+        if (htmlInputActive == active) return;
+        htmlInputActive = active;
+        if (listener != null) {
+            int topPx = -1;
+            if (active) {
+                WebView wv = webView;
+                if (wv != null) {
+                    int[] loc = new int[2];
+                    try { wv.getLocationOnScreen(loc); } catch (Throwable ignored) { }
+                    float density = wc.getResources().getDisplayMetrics().density;
+                    topPx = loc[1] + Math.round(htmlInputTopDip * density);
+                }
+            }
+            listener.onHtmlInputFocus(active, active ? htmlInputValue : "",
+                    active ? htmlInputHint : "", topPx);
+        }
+    }
+
+    /** JavaScript bridge: focus / blur events of editable elements in the document. */
+    private final class WebInputBridge {
+        @JavascriptInterface public void onEditableFocus(String value, String hint, int topDip) {
+            main.post(() -> {
+                htmlInputValue = value == null ? "" : value;
+                htmlInputHint = hint == null ? "" : hint;
+                htmlInputTopDip = Math.max(0, topDip);
+                reportHtmlInput(true);
+            });
+        }
+
+        @JavascriptInterface public void onEditableBlur() {
+            main.post(() -> reportHtmlInput(false));
+        }
     }
 
     /** True when there is companion state worth keeping across console visits. */
@@ -201,6 +285,13 @@ public class CompanionPanel extends FrameLayout {
     /** True while a document is open in the reader (full-screen is only available then). */
     public boolean isReaderOpen() {
         return mode == MODE_READER && curDoc != null;
+    }
+
+    /** Returns the current document title (or browser path) for the centered title bar. */
+    public String getCurrentTitle() {
+        if (mode == MODE_READER && curDoc != null) return curDoc.getName();
+        if (mode == MODE_BROWSER && browserDir != null) return prettyPath(browserDir.getAbsolutePath());
+        return null;
     }
 
     /** Console entered / left full-screen reading: drop the small top gap of the content area. */
@@ -215,7 +306,7 @@ public class CompanionPanel extends FrameLayout {
         }
     }
 
-    /** Auto exit (long idle / screen off / standby): close the document and forget the session. */
+    /** Auto exit (long idle / screen off): close the document and forget the session. */
     public void resetSession() {
         savePosNow();
         closeReader(true);
@@ -363,6 +454,7 @@ public class CompanionPanel extends FrameLayout {
     }
 
     private void clearContent() {
+        reportHtmlInput(false);
         contentBox.removeAllViews();
     }
 
@@ -973,6 +1065,7 @@ public class CompanionPanel extends FrameLayout {
         try {
             WebView wv = new WebView(wc);
             webView = wv;
+            wv.addJavascriptInterface(new WebInputBridge(), "DuoInput");
             WebSettings s = wv.getSettings();
             s.setJavaScriptEnabled(true);
             s.setDomStorageEnabled(true);
@@ -997,6 +1090,7 @@ public class CompanionPanel extends FrameLayout {
             wv.setWebViewClient(new WebViewClient() {
                 @Override public void onPageFinished(WebView view, String url) {
                     if (webView != view) return;
+                    injectInputHooks(view);
                     if (frac > 0.001f) {
                         view.postDelayed(() -> scrollHtmlToFrac(view, frac), 120);
                     }
@@ -1018,6 +1112,38 @@ public class CompanionPanel extends FrameLayout {
             clearContent();
             showHtmlFallback(file);
         }
+    }
+
+    /**
+     * Tells native code when an input / textarea / contenteditable element gains or loses focus.
+     * Without this the non-focusable console overlay never asks the system for the IME.
+     */
+    private void injectInputHooks(WebView view) {
+        String js = "(function(){"
+                + "if(window.__duoInputHooks)return;window.__duoInputHooks=true;"
+                + "function ed(e){if(!e)return false;if(e.nodeType!==1)e=e.parentElement;if(!e)return false;"
+                + "var t=e.tagName;return t==='INPUT'||t==='TEXTAREA'||e.isContentEditable===true;}"
+                + "function mark(el){window.__duoLast=el;"
+                + "try{el.setAttribute('data-duo-last','1');}catch(_){}"
+                + "try{var rc=el.getBoundingClientRect();DuoInput.onEditableFocus(String(el.value||''),String(el.placeholder||''),Math.round(rc?rc.top:0));}"
+                + "catch(_){}}"
+                + "var of=HTMLElement.prototype.focus;"
+                + "HTMLElement.prototype.focus=function(){var r;try{r=of.apply(this,arguments);}catch(_){}"
+                + "if(ed(this))mark(this);return r;};"
+                + "document.addEventListener('touchstart',function(e){var el=e.target;"
+                + "if(el&&el.nodeType!==1)el=el.parentElement;"
+                + "while(el&&el!==document.body&&!ed(el))el=el.parentElement;"
+                + "if(ed(el))mark(el);},true);"
+                + "document.addEventListener('focusin',function(e){if(ed(e.target))mark(e.target);},true);"
+                + "document.addEventListener('focusout',function(e){if(ed(e.target)){setTimeout(function(){"
+                + "if(!ed(document.activeElement)){"
+                + "try{DuoInput.onEditableBlur();}catch(_){}}},70);}},true);"
+                + "document.addEventListener('visibilitychange',function(){if(document.hidden){"
+                + "try{DuoInput.onEditableBlur();}catch(_){}}});"
+                + "})();";
+        try {
+            view.evaluateJavascript(js, null);
+        } catch (Throwable ignored) { }
     }
 
     private void scrollHtmlToFrac(WebView wv, float frac) {

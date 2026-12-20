@@ -31,7 +31,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="双屏手势"
+                    android:text="双屏手势助手"
                     android:textColor="@color/ink"
                     android:textSize="27sp"
                     android:textStyle="bold" />
@@ -40,7 +40,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="上屏原生手势 · 下屏独立手势 · 快捷应用面板 · 长按切屏 · 双击切焦点"
+                    android:text="上屏原生手势 · 下屏手势条 · 下拉控制台"
                     android:textColor="@color/ink2"
                     android:textSize="12.5sp" />
             </LinearLayout>
@@ -335,7 +335,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
-                    android:text="上屏沿用系统手势，由系统独立处理，下屏的设置不会改动上屏。" />
+                    android:text="上屏使用系统原生手势，不受下屏设置影响。" />
             </LinearLayout>
         </FrameLayout>
 
@@ -367,7 +367,7 @@
                             style="@style/SectionTitle"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="下屏 · 副屏" />
+                            android:text="下屏 · 手势条" />
 
                         <TextView
                             android:id="@+id/tvLowerRes"
@@ -435,7 +435,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="从下屏底部向上滑后松手"
+                            android:text="底部上滑后松手"
                             android:textColor="@color/ink2"
                             android:textSize="11.5sp" />
                     </LinearLayout>
@@ -472,7 +472,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="上滑后手指停顿不放"
+                            android:text="上滑后手指停住"
                             android:textColor="@color/ink2"
                             android:textSize="11.5sp" />
                     </LinearLayout>
@@ -483,6 +483,44 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="最近任务" />
+                </LinearLayout>
+
+                <!-- target app -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            style="@style/RowLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="启动指定应用" />
+
+                        <TextView
+                            android:id="@+id/tvPickedApp"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="未选择（动作选「启动指定应用」时生效）"
+                            android:textColor="@color/ink2"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnPickApp"
+                        style="@style/PickerButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="选择" />
                 </LinearLayout>
 
                 <!-- height -->
@@ -595,16 +633,37 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="显示底部提示条（小白条）"
+                    android:text="显示底部提示条"
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
+
+                </LinearLayout>
+        </FrameLayout>
+
+        <!-- ===== Pull-down console card ===== -->
+        <FrameLayout
+            style="@style/DuoCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    style="@style/SectionTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="下拉控制台" />
 
                 <Switch
                     android:id="@+id/swShade"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="启用下屏快捷应用面板（顶部下滑）"
+                    android:layout_marginTop="8dp"
+                    android:text="启用下拉控制台（顶部下滑）"
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
 
@@ -613,7 +672,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="显示顶部下拉提示条"
+                    android:text="显示顶部提示条"
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
 
@@ -635,14 +694,14 @@
                             style="@style/RowLabel"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="按键快捷打开控制台" />
+                            android:text="按键打开 / 收起控制台" />
 
                         <TextView
                             android:id="@+id/tvConsoleKeys"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="未设置 · 点击「设置」添加"
+                            android:text="未设置"
                             android:textColor="@color/ink2"
                             android:textSize="11.5sp" />
                     </LinearLayout>
@@ -673,14 +732,14 @@
                             style="@style/RowLabel"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="下拉面板应用与排序" />
+                            android:text="应用排序与自定义顺序" />
 
                         <TextView
                             android:id="@+id/tvShadeApps"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="分类 全部 · 名称 A→Z · 默认 15 格"
+                            android:text="按最近使用时间降序 · 卡片 100%"
                             android:textColor="@color/ink2"
                             android:textSize="11.5sp" />
                     </LinearLayout>
@@ -690,7 +749,7 @@
                         style="@style/PickerButton"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="排序设置" />
+                        android:text="设置" />
                 </LinearLayout>
 
                 <TextView
@@ -698,14 +757,14 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="从下屏顶部向下滑，整块面板跟手自顶部下滑打开：顶部一行按上屏状态栏方式显示时间日期、应用通知图标（左）与 Wi‑Fi、VPN、无线调试等系统状态图标（右）；下方是口袋掌游式分类菜单（全部 / 游戏 / 模拟器 / 系统应用），点按或按 L1 / R1 切换，右侧按钮打开排序菜单（按名称 / 最近使用时间 / 启动次数的升降序与自定义顺序）。自定义顺序可在面板中长按拖动图标并自动记忆；手柄方向键选择应用时显示青绿色四角 L 形角标。屏幕底部常驻铺满整宽的「上屏启动(A) / 下屏启动(X)」横条：点按应用只移动角标，再点横条决定打开到上屏或下屏（手柄按 A 直接上屏启动、按 X 直接下屏启动），所有应用（含双屏应用）都由你选屏，且只操作选中的那块屏。应用网格每行 5 个，默认只显示 15 格，点最后一格「更多」展开该分类全部应用，展开后可收起或点「设置」打开双屏手势主界面。只有从底部区域上滑才收起整块面板，也可按 B / 返回键收起。" />
+                    android:text="顶部下滑打开，底部上滑收起。卡片默认铺满当前屏，可自适应该屏分辨率与「卡片大小」；点图标直接打开（默认上屏，记住上次所选屏幕），长按可选上屏 / 下屏；左右滑动切换「应用」与「攻略助手」，右上角可切换排序。" />
 
                 <Switch
                     android:id="@+id/swPanelStatus"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="面板显示状态图标与通知图标"
+                    android:text="显示状态与通知图标"
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
 
@@ -726,14 +785,14 @@
                             style="@style/RowLabel"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="应用通知图标（通知使用权）" />
+                            android:text="通知图标权限" />
 
                         <TextView
                             android:id="@+id/tvNotifyAccess"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="未授权 · 面板无法读取通知图标"
+                            android:text="未授权"
                             android:textColor="@color/ink2"
                             android:textSize="11.5sp" />
                     </LinearLayout>
@@ -751,7 +810,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="最近任务显示「移到上屏/下屏」按钮"
+                    android:text="最近任务显示「移到上屏 / 下屏」按钮"
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
 
@@ -760,62 +819,9 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="最近任务里点按应用会直接切到前台（它原来在哪块屏就在哪块屏显示）；每行右侧的 ✕ 可关闭该任务，标题栏「全部关闭」可一次关闭所有任务。开启此项后每行右侧会多出一个跨屏移动按钮，可把应用移到另一块屏。" />
+                    android:text="点按切到前台，✕ 关闭任务，标题栏可全部关闭；开启后每行显示跨屏移动按钮。" />
 
-                <!-- target app -->
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            style="@style/RowLabel"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="启动指定应用" />
-
-                        <TextView
-                            android:id="@+id/tvPickedApp"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="2dp"
-                            android:text="未选择（动作为“启动指定应用”时生效）"
-                            android:textColor="@color/ink2"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
-
-                    <Button
-                        android:id="@+id/btnPickApp"
-                        style="@style/PickerButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="选择" />
                 </LinearLayout>
-
-                <!-- blackout standby / double tap to wake -->
-                <Button
-                    android:id="@+id/btnBlackout"
-                    style="@style/PickerButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="黑屏待机（双击屏幕亮屏）" />
-
-                <TextView
-                    style="@style/Hint"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="点击后两块屏幕变黑进入待机，双击任意一块屏幕即可亮屏恢复。待机期间屏幕背光保持最低亮度常亮（不是真正息屏，仍会耗电）；按电源键可直接退出待机。也可以把「系统 · 黑屏待机」设为任意手势的动作来进入。" />
-            </LinearLayout>
         </FrameLayout>
 
         <!-- ===== Back key card ===== -->
@@ -841,7 +847,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="长按返回键切换应用所在屏幕"
+                    android:text="长按切屏"
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
 
@@ -881,7 +887,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="点按两次切换屏幕焦点（上屏 ⇄ 下屏）"
+                    android:text="点按两次切换焦点（上屏 ⇄ 下屏）"
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
 
@@ -921,7 +927,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="长按达到判定时长会立刻生效（不用等松手），把当前焦点屏上正在运行的应用整屏移到另一块屏。点按两次会把输入焦点切到另一块屏（上屏 ⇄ 下屏），目标屏会闪现蓝色发光边框和「焦点已切到下屏/上屏」提示。单次短按仍是普通返回：会先等待双击判定间隔（默认 300ms）再发出，以便区分双击。" />
+                    android:text="长按：把当前焦点屏的应用移到另一块屏。双击：切换输入焦点（上屏 ⇄ 下屏）。单次短按会稍等片刻后作为返回发送。" />
             </LinearLayout>
         </FrameLayout>
 
@@ -961,7 +967,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="已启用 0 / 6 · 默认关闭，点击「设置」开启"
+                            android:text="已启用 0 / 6 个区域"
                             android:textColor="@color/ink2"
                             android:textSize="11.5sp" />
                     </LinearLayout>
@@ -979,7 +985,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="下屏左侧边缘中段向右内滑、右侧边缘中段向左内滑，以及左右边缘上方 / 下方靠近直角的位置（左上 / 左下 / 右上 / 右下角）向内滑，均可分别自定义「内滑」与「内滑并停顿」的动作（回桌面 / 返回 / 最近任务 / 切换屏幕焦点 / 切换到另一块屏 / 启动指定应用 / 按键映射 / 磁贴开关 / 系统开关与快捷选项）；边缘宽度、角落热区长度与提示条也可调整。手势过程用震动反馈（越过阈值短震、停顿双震、松手执行震动，可在上方开关并调节强度），不再显示圆环；动作触发后在下屏顶部显示简短提示。未配置或选择「原生动作」的手势会执行系统原生动作（上滑回桌面、停顿最近任务、边缘内滑返回）。默认全部关闭，不影响原有手势。开启任意区域后会通过 Shizuku 关闭下屏的系统边缘返回手势以避免冲突，上屏不受影响。" />
+                    android:text="下屏左右边缘各分上、中、下三段内滑区域，可分别设置「内滑」与「内滑停顿」动作。开启后关闭下屏系统边缘返回，上屏不受影响。" />
             </LinearLayout>
         </FrameLayout>
     </LinearLayout>

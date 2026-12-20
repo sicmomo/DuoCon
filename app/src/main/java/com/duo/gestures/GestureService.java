@@ -13,6 +13,9 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -59,12 +62,29 @@ public class GestureService extends AccessibilityService {
     private long lastPadTapForwardAt;
     private WindowManager topWm;
     private TopPullView topPullView;
+    private WindowManager.LayoutParams topPullLp;
+    private int topPullRestoredH = -1;
     private final List<WindowManager> edgeWms = new ArrayList<>();
     private final List<View> edgeViews = new ArrayList<>();
     private String appliedPadKey = "init";
     /** Last value written to Settings.Global.second_disable_back_gesture ("1"/"0"), null if unknown. */
     private String secondBackApplied = null;
-    private final ShizukuExec.Listener shizukuListener = () -> main.post(() -> ensureSecondBackSetting(true));
+    private final ShizukuExec.Listener shizukuListener = () -> main.post(() -> {
+        ensureSecondBackSetting(true);
+        AudioRoute.ensureBound();
+    });
+
+    /** Unified media volume / output routing / headphone-disconnect mute safeguard. */
+    private AudioManager audioManager;
+    private final AudioDeviceCallback audioDeviceCallback = new AudioDeviceCallback() {
+        @Override public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+            try { AudioControl.onDevicesAdded(GestureService.this, addedDevices); } catch (Throwable ignored) { }
+        }
+
+        @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+            try { AudioControl.onDevicesRemoved(GestureService.this, removedDevices); } catch (Throwable ignored) { }
+        }
+    };
 
     private WindowManager recentsWm;
     private RecentsPanel recentsPanel;
@@ -78,6 +98,9 @@ public class GestureService extends AccessibilityService {
     private boolean shadeDragActive;
     private boolean shadePrepared;
     private float shadeDragP;
+    /** Floating EditText bar shown while typing into an HTML document input. */
+    private HtmlInputBar htmlInputBar;
+    private WindowManager htmlInputWm;
 
 
     // Active gesture state (bottom pad or an edge / corner strip): haptic feedback replaces the
@@ -94,12 +117,6 @@ public class GestureService extends AccessibilityService {
 
     private final List<Runnable> flashCleanups = new ArrayList<>();
 
-    // Blackout standby: full-black overlays on both displays; a double tap on either screen wakes them.
-    private final List<View> blackoutViews = new ArrayList<>();
-    private final List<WindowManager> blackoutWms = new ArrayList<>();
-    private boolean blackoutActive;
-    private BroadcastReceiver blackoutReceiver;
-
     // Physical BACK key tracking.
     //  - Long press: fires as soon as the key has been held for backLongMs (no need to wait for release).
     //  - Short press: delivered as BACK after waiting backDoubleTapMs, so that a quick second tap can be
@@ -114,11 +131,15 @@ public class GestureService extends AccessibilityService {
     public static volatile boolean capturingConsoleKey;
     private final java.util.Map<Integer, ConsoleKeyState> consoleStates = new java.util.HashMap<>();
     private String consoleConfigKey = "init";
+    /** Ignore our own replayed short press so a long-press binding still lets the key work natively. */
+    private int replaySuppressCode = -1;
+    private long replaySuppressUntil = 0;
 
     private static final class ConsoleKeyState {
         final int code;
         int mode;
         long downTime = -1;
+        int downDisplay = -1;
         boolean longFired;
         boolean pendingSingle;
         Runnable longRunnable;
@@ -186,7 +207,18 @@ public class GestureService extends AccessibilityService {
         super.onServiceConnected();
         instance = this;
         vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+        ShizukuExec.init();
         ShizukuExec.addListener(shizukuListener);
+        AudioControl.init(this);
+        audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (audioManager != null) {
+            try { audioManager.registerAudioDeviceCallback(audioDeviceCallback, main); } catch (Throwable ignored) { }
+        }
+        Bg.post(() -> {
+            try {
+                if (ShizukuExec.hasPermission()) AudioRoute.probe();
+            } catch (Throwable ignored) { }
+        });
         displayManager = getSystemService(DisplayManager.class);
         if (displayManager != null) {
             try { displayManager.registerDisplayListener(displayListener, main); } catch (Throwable ignored) { }
@@ -196,7 +228,6 @@ public class GestureService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // Not used: the service only draws overlays and filters key events.
     }
 
     @Override
@@ -221,6 +252,9 @@ public class GestureService extends AccessibilityService {
             try { displayManager.unregisterDisplayListener(displayListener); } catch (Throwable ignored) { }
         }
         ShizukuExec.removeListener(shizukuListener);
+        if (audioManager != null) {
+            try { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback); } catch (Throwable ignored) { }
+        }
         restoreSecondBackGesture();
         main.removeCallbacksAndMessages(null);
         backDownTime = -1;
@@ -236,7 +270,6 @@ public class GestureService extends AccessibilityService {
         consoleConfigKey = "init";
         cachedShade = null;
         hideFocusEffect();
-        exitBlackout();
         for (Runnable r : new ArrayList<>(flashCleanups)) {
             try { r.run(); } catch (Throwable ignored) { }
         }
@@ -312,12 +345,18 @@ public class GestureService extends AccessibilityService {
         // Upper / lower edge segments (the corner-adjacent parts along the left / right edge).
         int cornerLen = Math.max(1, Math.min(Util.dp(wc, p.cornerLengthDp()), screenH * 2 / 5));
 
-        boolean zLeft = zoneActive(p, Prefs.ZONE_LEFT);
-        boolean zRight = zoneActive(p, Prefs.ZONE_RIGHT);
-        boolean zTl = zoneActive(p, Prefs.ZONE_TL);
-        boolean zBl = zoneActive(p, Prefs.ZONE_BL);
-        boolean zTr = zoneActive(p, Prefs.ZONE_TR);
-        boolean zBr = zoneActive(p, Prefs.ZONE_BR);
+        boolean onLower = d.getDisplayId() == Prefs.LOWER_DISPLAY;
+        // The lower screen runs the secondary-display launcher (HomeLowerDesktopActivity) whose
+        // app icons sit flush against the left / right edges and four corners. Every edge strip
+        // we put there eats those icons. The user's gesture habit on the lower screen is
+        // "swipe inward from the bottom edge" only — so on the lower display we skip ALL edge
+        // hot zones (LEFT / RIGHT / TL / BL / TR / BR) and keep just the bottom strip.
+        boolean zLeft = !onLower && zoneActive(p, Prefs.ZONE_LEFT);
+        boolean zRight = !onLower && zoneActive(p, Prefs.ZONE_RIGHT);
+        boolean zTl = !onLower && zoneActive(p, Prefs.ZONE_TL);
+        boolean zBl = !onLower && zoneActive(p, Prefs.ZONE_BL);
+        boolean zTr = !onLower && zoneActive(p, Prefs.ZONE_TR);
+        boolean zBr = !onLower && zoneActive(p, Prefs.ZONE_BR);
 
         // Bottom gesture strip: keep clear of the lower edge hot zones.
         GesturePadView pad = new GesturePadView(wc, p.showPill(), p.holdDelayMs(), new GesturePadView.Callback() {
@@ -352,17 +391,28 @@ public class GestureService extends AccessibilityService {
 
         int padLeft = zBl ? edgePx : 0;
         int padRight = zBr ? edgePx : 0;
-        int padW = Math.max(1, screenW - padLeft - padRight);
+        int padWFull = Math.max(1, screenW - padLeft - padRight);
+        // The lower screen hosts apps with buttons/icons near the very bottom edge (game controls,
+        // bottom nav bars, floating action buttons). A 20dp-high gesture strip eats those.
+        // User's habit is "swipe inward from the bottom edge" — so the trigger zone only needs to
+        // be a thin band along the very bottom edge. On the lower display we:
+        //   - shrink height from 20dp down to 12dp (only the very edge, no UI overlap)
+        //   - keep only the middle 50% of the width, so the left / right 25% strips stay clear
+        //     for app buttons that live along the bottom edge
+        // The upper display keeps its normal full-width strip.
+        int padHdp = onLower ? 12 : p.gestureHeightDp();
+        int padW = onLower ? Math.round(padWFull * 0.5f) : padWFull;
+        int padXMargin = (padWFull - padW) / 2;
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 padW,
-                Util.dp(wc, p.gestureHeightDp()),
+                Util.dp(wc, padHdp),
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.BOTTOM | Gravity.START;
-        lp.x = padLeft;
+        lp.x = padLeft + padXMargin;
         lp.setTitle("DuoGesturePad");
         wm.addView(pad, lp);
 
@@ -377,6 +427,9 @@ public class GestureService extends AccessibilityService {
             try {
                 TopPullView pull = new TopPullView(wc, p.showTopPill(), new TopPullView.Callback() {
                     @Override public void onPullStart(float x) {
+                        // ACTION_DOWN is consumed inside the 24dp strip — Android then routes all
+                        // subsequent MOVE/UP events to this window automatically, even if the
+                        // finger drags far below the strip. No dynamic resize needed.
                         prepareShade(x);
                     }
 
@@ -394,21 +447,29 @@ public class GestureService extends AccessibilityService {
                 });
                 int topLeft = zTl ? edgePx : 0;
                 int topRight = zTr ? edgePx : 0;
-                int topW = Math.max(1, screenW - topLeft - topRight);
+                int topWFull = Math.max(1, screenW - topLeft - topRight);
+                // Window is only 12dp tall at the very top of the lower display, full width.
+                // Android routes all subsequent MOVE/UP events to this window once ACTION_DOWN
+                // is consumed, so fast drags never lose events. Touches outside the 12dp band
+                // never reach this window — they go straight to the app below.
+                int topW = topWFull;
+                int topXMargin = 0;
                 WindowManager.LayoutParams tlp = new WindowManager.LayoutParams(
                         topW,
-                        Util.dp(wc, 24),
+                        Util.dp(wc, 12),
                         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                                 | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                         PixelFormat.TRANSLUCENT);
                 tlp.gravity = Gravity.TOP | Gravity.START;
-                tlp.x = topLeft;
+                tlp.x = topLeft + topXMargin;
                 tlp.setTitle("DuoTopPull");
                 wm.addView(pull, tlp);
                 topWm = wm;
                 topPullView = pull;
+                topPullLp = tlp;
+                topPullRestoredH = Util.dp(wc, 12);
             } catch (Throwable ignored) {
             }
         }
@@ -986,7 +1047,113 @@ public class GestureService extends AccessibilityService {
                     shadeDragP = p;
                     animateShade(0f, x, false);
                 }
+
+                @Override public void onConsoleImeFocus(boolean focused, String value, String hint, int topPx) {
+                    if (focused) showHtmlInputBar(value, hint, topPx);
+                    else closeHtmlInputBar(true);
+                }
+
+                @Override public void onConsoleFocusDisplay(final int displayId) {
+                    // Keep the remembered focus in sync so closing the console does not move
+                    // input focus back to the display it had before the console opened.
+                    shadeFocusDisplay = displayId;
+                    Bg.post(() -> {
+                        if (Shell.focusDisplay(displayId)) {
+                            main.post(() -> showFocusEffect(displayId));
+                        }
+                    });
+                }
+
+                @Override public void onConsoleRememberFocus(int displayId) {
+                    shadeFocusDisplay = displayId;
+                }
+
+                @Override public void onHideConsoleRequested(int focusDisplay) {
+                    // hideShade() restores the remembered focus; point it at the screen that now
+                    // owns the moved app so controller input follows the app.
+                    shadeFocusDisplay = focusDisplay;
+                    hideShade();
+                }
             });
+    }
+
+    /**
+     * The console overlay must stay FLAG_NOT_FOCUSABLE so it never steals gamepad input from the
+     * upper screen, but then a WebView inside it cannot open the IME. For an HTML document field
+     * we therefore put a small focusable overlay bar (a real EditText) on top of the console;
+     * typed text is mirrored into the document's focused field by JavaScript. When editing ends
+     * the bar is removed and gamepad focus is sent back to the display that owned it.
+     */
+    private void showHtmlInputBar(String value, String hint, int topPx) {
+        closeHtmlInputBar(false);
+        Display d = displayManager != null ? displayManager.getDisplay(Prefs.LOWER_DISPLAY) : null;
+        if (d == null) return;
+        try {
+            Context wc = overlayContext(d, overlayViaWindowContext);
+            WindowManager wm = wc.getSystemService(WindowManager.class);
+            if (wm == null) return;
+            HtmlInputBar bar = new HtmlInputBar(wc, new HtmlInputBar.Callback() {
+                @Override public void onText(String text) {
+                    if (shadePanel != null) shadePanel.syncHtmlInput(text);
+                }
+
+                @Override public void onDone() {
+                    if (shadePanel != null) shadePanel.dismissHtmlInput();
+                    // Safety net: if the JS blur callback never arrives, still drop the bar.
+                    main.postDelayed(() -> {
+                        if (htmlInputBar != null) closeHtmlInputBar(true);
+                    }, 260);
+                }
+            });
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+            lp.setTitle("DuoHtmlInput");
+            bar.setInitial(value, hint);
+            if (topPx >= 0) bar.setBarTopPx(topPx);
+            wm.addView(bar, lp);
+            htmlInputBar = bar;
+            htmlInputWm = wm;
+            // The IME only starts on the input-focused display: move focus to the lower screen
+            // first (inert KEYCODE_UNKNOWN addressed at display 2), then request the keyboard.
+            Bg.post(() -> {
+                ShizukuExec.exec("input -d " + Prefs.LOWER_DISPLAY + " keyevent 0", 4000);
+                main.post(() -> {
+                    if (htmlInputBar == bar) bar.showIme();
+                });
+            });
+        } catch (Throwable t) {
+            android.util.Log.w("DuoGestures", "showHtmlInputBar failed", t);
+            htmlInputBar = null;
+            htmlInputWm = null;
+        }
+    }
+
+    private void closeHtmlInputBar(boolean restoreFocus) {
+        HtmlInputBar bar = htmlInputBar;
+        WindowManager wm = htmlInputWm;
+        htmlInputBar = null;
+        htmlInputWm = null;
+        if (bar != null) {
+            try { bar.hideIme(); } catch (Throwable ignored) { }
+            if (wm != null) {
+                try { wm.removeViewImmediate(bar); } catch (Throwable ignored) { }
+            }
+        }
+        if (restoreFocus) {
+            final int want = shadeFocusDisplay >= 0 ? shadeFocusDisplay : Prefs.UPPER_DISPLAY;
+            main.postDelayed(() -> Bg.post(() -> {
+                if (readFocusedDisplay() == want) return;
+                ShizukuExec.exec("input -d " + want + " keyevent 0", 4000);
+            }), 80);
+        }
     }
 
     /** No gamepad navigation exists any more; this only lets the panel drop its own overlays. */
@@ -999,6 +1166,7 @@ public class GestureService extends AccessibilityService {
 
     private void hideShade() {
         stopStickReader();
+        closeHtmlInputBar(false);
         if (shadePanel != null) {
             if (shadeWm != null) {
                 try { shadeWm.removeViewImmediate(shadePanel); } catch (Throwable ignored) { }
@@ -1247,6 +1415,15 @@ public class GestureService extends AccessibilityService {
     private void performAction(String action, int displayId) {
         if (action == null) return;
         String msg = null;
+
+        // Most gesture actions shell out to `am` / `input` / `cmd` — they all silently fail
+        // when Shizuku isn't running. Surface that as a single, obvious error instead of
+        // letting every action report its own vague "XX失败".
+        if (!ShizukuExec.isBinderAlive() || !ShizukuExec.hasPermission()) {
+            flash(displayId, "⚠ 需要 Shizuku 授权才能执行手势");
+            return;
+        }
+
         if (action.startsWith(Actions.PREFIX_KEY)
                 || action.startsWith(Actions.PREFIX_TILE)
                 || action.startsWith(Actions.PREFIX_SYS)) {
@@ -1257,14 +1434,17 @@ public class GestureService extends AccessibilityService {
                 case Prefs.ACT_NONE:
                     break;
                 case Prefs.ACT_HOME:
-                    msg = homeWithCompanion(displayId) ? "回桌面" : "回桌面失败";
+                    // Success needs no toast (the screen already changed); only surface failure.
+                    msg = homeWithCompanion(displayId) ? null : "回桌面失败";
                     break;
                 case Prefs.ACT_BACK:
                     msg = Shell.back(displayId) ? "返回" : "返回失败";
                     break;
+                case Prefs.ACT_UPPER_EDGE:
+                    msg = Shell.back(Prefs.UPPER_DISPLAY) ? "上屏返回" : "上屏返回失败";
+                    break;
                 case Prefs.ACT_RECENTS:
                     Bg.main(this::showRecents);
-                    msg = "最近任务";
                     break;
                 case Prefs.ACT_FOCUS:
                     msg = switchFocus() ? null : "切换焦点失败"; // focus effect shows its own badge
@@ -1454,8 +1634,23 @@ public class GestureService extends AccessibilityService {
         s.longRunnable = null;
         s.singleRunnable = null;
         s.downTime = -1;
+        s.downDisplay = -1;
         s.longFired = false;
         s.pendingSingle = false;
+    }
+
+    /** Re-sends a short press to the focused app when it was only held for a short-press gesture. */
+    private void replayShortKey(int code, int displayHint) {
+        int d = displayHint;
+        if (d != Prefs.UPPER_DISPLAY && d != Prefs.LOWER_DISPLAY) {
+            Shell.Focus f = Shell.getFocus();
+            d = f.topFocusedDisplay;
+            if (d != Prefs.UPPER_DISPLAY && d != Prefs.LOWER_DISPLAY) d = Prefs.UPPER_DISPLAY;
+        }
+        final int target = d;
+        replaySuppressCode = code;
+        replaySuppressUntil = SystemClock.uptimeMillis() + 600;
+        Bg.post(() -> Shell.keyEvent(target, code));
     }
 
     private void cancelConsoleDouble(ConsoleKeyState s) {
@@ -1466,13 +1661,38 @@ public class GestureService extends AccessibilityService {
 
     /** Open the console when it is hidden, close it when it is already on screen. */
     private void toggleConsole() {
+        // 分屏助手's 仅上屏 mode powers the lower display off and moves input focus to the upper
+        // screen. The panel may still be attached behind the dark screen, so the console hotkey
+        // wakes the lower screen (restoring its saved brightness) instead of trying to toggle a
+        // console the user cannot see.
+        if (ScreenControl.isLowerPanelOffFast(this)) {
+            Bg.post(() -> {
+                boolean woke = ScreenControl.wakeLowerFromUpperOnly(GestureService.this);
+                main.post(() -> {
+                    if (woke) {
+                        // 仅上屏 moved focus to the upper screen and waking the lower panel keeps
+                        // it there; make sure closing the console later does not restore the old one.
+                        shadeFocusDisplay = Prefs.UPPER_DISPLAY;
+                        if (shadePanel == null) {
+                            showShade();
+                        } else {
+                            shadePanel.applyReveal(1f, shadeWidth() / 2f);
+                            enableShadeTouch();
+                            shadePanel.refreshScreenPanel();
+                        }
+                    }
+                });
+            });
+            return;
+        }
         if (shadePanel != null) hideShade();
         else showShade();
     }
 
     /**
-     * Handles one hardware key that the user bound to the console. The key is consumed entirely
-     * (DOWN + UP) so it never reaches the app underneath: that is the point of a global hotkey.
+     * Handles one hardware key that the user bound to the console. The original key event is
+     * consumed, but for long-press / double-press bindings a plain short press is replayed to the
+     * focused app afterwards, so binding a long press does not break the key's native short press.
      */
     private boolean handleConsoleKey(KeyEvent event, final ConsoleKeyState s, Prefs p) {
         int action = event.getAction();
@@ -1485,6 +1705,7 @@ public class GestureService extends AccessibilityService {
             } else if (s.mode == Prefs.TRIG_LONG) {
                 if (event.getRepeatCount() == 0) {
                     s.downTime = event.getEventTime();
+                    s.downDisplay = -1;
                     s.longFired = false;
                     if (s.longRunnable != null) main.removeCallbacks(s.longRunnable);
                     final ConsoleKeyState fs = s;
@@ -1505,6 +1726,7 @@ public class GestureService extends AccessibilityService {
             } else if (event.getRepeatCount() == 0) {
                 // TRIG_DOUBLE: decide on the release, consume DOWN right away.
                 s.downTime = event.getEventTime();
+                s.downDisplay = -1;
             }
             return true;
         }
@@ -1512,12 +1734,28 @@ public class GestureService extends AccessibilityService {
             if (s.mode == Prefs.TRIG_LONG) {
                 if (s.longRunnable != null) main.removeCallbacks(s.longRunnable);
                 s.longRunnable = null;
+                boolean fired = s.longFired;
+                long down = s.downTime;
+                int disp = s.downDisplay;
                 s.downTime = -1;
+                s.downDisplay = -1;
                 s.longFired = false;
+                if (!fired && down >= 0) {
+                    long held = event.getEventTime() - down;
+                    if (held >= p.consoleLongMs()) {
+                        // Released right at the threshold before the timer ran: treat as the long press.
+                        toggleConsole();
+                        hapticRelease();
+                    } else {
+                        replayShortKey(s.code, disp);
+                    }
+                }
             } else if (s.mode == Prefs.TRIG_DOUBLE) {
                 long now = event.getEventTime();
                 long down = s.downTime;
+                int disp = s.downDisplay;
                 s.downTime = -1;
+                s.downDisplay = -1;
                 if (down < 0 || now - down > Math.max(600, p.consoleDoubleMs() * 2)) {
                     cancelConsoleDouble(s);   // held too long to count as a short press
                 } else if (s.pendingSingle) {
@@ -1531,8 +1769,10 @@ public class GestureService extends AccessibilityService {
                     s.pendingSingle = true;
                     final ConsoleKeyState fs = s;
                     s.singleRunnable = () -> {
+                        boolean wasPending = fs.pendingSingle;
                         fs.pendingSingle = false;
                         fs.singleRunnable = null;
+                        if (wasPending) replayShortKey(fs.code, disp);
                     };
                     main.postDelayed(s.singleRunnable, p.consoleDoubleMs());
                 }
@@ -1550,6 +1790,11 @@ public class GestureService extends AccessibilityService {
         // that dialog untouched: it records the key code, and BACK cancels it. Otherwise a bound
         // hotkey would be swallowed here and could never be re-captured or cancelled with B/BACK.
         if (capturingConsoleKey) return false;
+        // A short press replayed by ourselves must go straight to the app without re-entering the
+        // hotkey state machine (otherwise long-press / double-press bindings would loop forever).
+        if (code == replaySuppressCode && SystemClock.uptimeMillis() < replaySuppressUntil) {
+            return false;
+        }
         final Prefs keyPrefs = new Prefs(this);
         // Custom console hotkeys take priority over the panel's own key handling and the BACK
         // state machine, so even a key such as A / B / X / L1 can be bound to open the console.
@@ -1674,6 +1919,14 @@ public class GestureService extends AccessibilityService {
 
     private void showFocusEffect(int displayId) {
         if (instance != this) return;
+        // The full-screen glowing border is noisy when the user is already looking at the display
+        // they just tapped (mostly the lower one). Only paint it when the focus moves AWAY from
+        // where the user is currently looking — i.e. to the upper display. On the lower display
+        // we rely on the top flash toast alone to communicate the switch.
+        if (displayId == Prefs.LOWER_DISPLAY) {
+            flash(displayId, "焦点已切到下屏");
+            return;
+        }
         hideFocusEffect();
         try {
             Display d = displayManager != null ? displayManager.getDisplay(displayId) : null;
@@ -1712,126 +1965,6 @@ public class GestureService extends AccessibilityService {
         }
         focusView = null;
         focusWm = null;
-    }
-
-    // ------------------------------------------------------------------ blackout standby (double tap to wake)
-
-    /** Called by an action (gesture / shortcut) or the main screen. */
-    public static void enterBlackoutFromAction() {
-        final GestureService s = instance;
-        if (s != null) s.main.post(s::enterBlackout);
-    }
-
-    /**
-     * Puts both displays into a black standby state: an opaque black accessibility overlay with
-     * minimum brightness and FLAG_KEEP_SCREEN_ON, so the screens stay on (not truly off) and a
-     * double tap on either screen removes the overlay. A real "double tap to wake" from screen-off
-     * would need root to enable the touch controller's gesture mode, which this device does not have.
-     */
-    private void enterBlackout() {
-        if (instance != this || blackoutActive || displayManager == null) return;
-        int[] ids = {Display.DEFAULT_DISPLAY, Prefs.LOWER_DISPLAY};
-        boolean any = false;
-        for (int id : ids) {
-            Display d = displayManager.getDisplay(id);
-            if (d == null) continue;
-            try {
-                Context wc = overlayContext(d, overlayViaWindowContext);
-                WindowManager wm = wc.getSystemService(WindowManager.class);
-                if (wm == null) continue;
-                BlackoutView v = new BlackoutView(wc);
-                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                        WindowManager.LayoutParams.MATCH_PARENT,
-                        WindowManager.LayoutParams.MATCH_PARENT,
-                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                                | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-                                | WindowManager.LayoutParams.FLAG_FULLSCREEN,
-                        PixelFormat.OPAQUE);
-                lp.gravity = Gravity.TOP | Gravity.START;
-                lp.screenBrightness = 0.01f;
-                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-                lp.setTitle("DuoBlackout");
-                wm.addView(v, lp);
-                blackoutViews.add(v);
-                blackoutWms.add(wm);
-                any = true;
-            } catch (Throwable ignored) { }
-        }
-        if (!any) return;
-        blackoutActive = true;
-        // Black-screen standby counts as "待机": end any open companion document session.
-        ShadePanel cached = cachedShade;
-        if (cached != null) cached.resetCompanionForStandby();
-        if (blackoutReceiver == null) {
-            blackoutReceiver = new BroadcastReceiver() {
-                @Override public void onReceive(Context context, Intent intent) {
-                    // Power key pressed while in standby: leave standby so the next wake is normal.
-                    exitBlackout();
-                }
-            };
-        }
-        try {
-            registerReceiver(blackoutReceiver, new IntentFilter(Intent.ACTION_SCREEN_OFF),
-                    Context.RECEIVER_NOT_EXPORTED);
-        } catch (Throwable ignored) { }
-    }
-
-    private void exitBlackout() {
-        if (blackoutActive) blackoutActive = false;
-        for (int i = 0; i < blackoutViews.size(); i++) {
-            try { blackoutWms.get(i).removeViewImmediate(blackoutViews.get(i)); } catch (Throwable ignored) { }
-        }
-        blackoutViews.clear();
-        blackoutWms.clear();
-        if (blackoutReceiver != null) {
-            try { unregisterReceiver(blackoutReceiver); } catch (Throwable ignored) { }
-        }
-    }
-
-    /** Opaque black full-screen view that exits standby on a double tap. */
-    private final class BlackoutView extends View {
-        private final Paint hintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final long hintUntil;
-        private long lastTapTime;
-        private float lastTapX, lastTapY;
-
-        BlackoutView(Context c) {
-            super(c);
-            setBackgroundColor(0xFF000000);
-            hintPaint.setColor(0x55FFFFFF);
-            hintPaint.setTextSize(17f * getResources().getDisplayMetrics().scaledDensity);
-            hintPaint.setTextAlign(Paint.Align.CENTER);
-            hintUntil = SystemClock.uptimeMillis() + 2200;
-            postInvalidateDelayed(2300);
-        }
-
-        @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            if (SystemClock.uptimeMillis() < hintUntil) {
-                float cy = getHeight() / 2f + hintPaint.getTextSize() / 3f;
-                canvas.drawText("双击屏幕亮屏", getWidth() / 2f, cy, hintPaint);
-            }
-        }
-
-        @Override public boolean onTouchEvent(MotionEvent ev) {
-            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                long now = SystemClock.uptimeMillis();
-                float limit = 90f * getResources().getDisplayMetrics().density;
-                float dx = ev.getX() - lastTapX;
-                float dy = ev.getY() - lastTapY;
-                if (lastTapTime > 0 && now - lastTapTime <= 450 && dx * dx + dy * dy <= limit * limit) {
-                    exitBlackout();
-                    return true;
-                }
-                lastTapTime = now;
-                lastTapX = ev.getX();
-                lastTapY = ev.getY();
-            }
-            return true;
-        }
     }
 
     // ------------------------------------------------------------------ small toast-like overlay

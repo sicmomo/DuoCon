@@ -11,13 +11,13 @@ import android.view.View;
 import android.view.ViewConfiguration;
 
 /**
- * The console's two peer tabs ("全部应用" | "文档助手") drawn by hand so the teal selection pill
- * can behave like a sticky drop: it travels between the tabs with the page position and, while
- * in transit, stretches into a thin-waisted bridge that visually glues the two tabs together
- * before pinching off over the destination tab.
+ * The console's four peer tabs ("最近应用" | "所有应用" | "屏幕助手" | "攻略助手") drawn by hand
+ * so the teal selection pill can behave like a sticky drop: it travels between the tabs with the
+ * page position and, while in transit, stretches into a thin-waisted bridge that visually glues
+ * the tabs together before pinching off over the destination tab.
  *
- * The indicator position is driven from outside through {@link #setProgress(float)} so a finger
- * drag on the pages and a tab-switch animation both keep the pill glued to the content.
+ * The indicator position is driven from outside through {@link #setProgress(float)} (0..3) so a
+ * finger drag on the pages and a tab-switch animation both keep the pill glued to the content.
  */
 public class StickyTabsView extends View {
 
@@ -30,19 +30,19 @@ public class StickyTabsView extends View {
     private static final int SURFACE_IDLE = 0xFFEDF0F2;
     private static final int ACCENT = 0xFF2AA79B;
 
-    private final String[] labels = {"全部应用", "文档助手"};
+    private final String[] labels = {"最近应用", "所有应用", "屏幕助手", "攻略助手"};
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path indPath = new Path();
     private final RectF arcRect = new RectF();
     private final RectF indRect = new RectF();
-    private final RectF[] tabRects = {new RectF(), new RectF()};
-    private final float[] tabWidths = new float[2];
+    private final RectF[] tabRects = {new RectF(), new RectF(), new RectF(), new RectF()};
+    private final float[] tabWidths = new float[4];
     private final float padH, gap, stretchPx, textSizePx;
     private final int heightPx;
     private final int touchSlop;
 
-    /** 0 = 全部应用 selected, 1 = 文档助手 selected; values in between = mid transition. */
+    /** 0 = 最近应用, 1 = 所有应用, 2 = 屏幕助手, 3 = 攻略助手; values in between = mid transition. */
     private float progress = 0f;
     private OnTabClick clickListener;
     private int downTab = -1;
@@ -67,9 +67,9 @@ public class StickyTabsView extends View {
         clickListener = l;
     }
 
-    /** Indicator position 0..1 (values outside are clamped). */
+    /** Indicator position 0..2 (values outside are clamped). */
     public void setProgress(float p) {
-        p = Math.max(0f, Math.min(1f, p));
+        p = Math.max(0f, Math.min(labels.length - 1, p));
         if (Math.abs(p - progress) < 0.0004f) return;
         progress = p;
         invalidate();
@@ -81,10 +81,13 @@ public class StickyTabsView extends View {
 
     @Override protected void onMeasure(int widthSpec, int heightSpec) {
         textPaint.setFakeBoldText(true);
+        float total = 0f;
         for (int i = 0; i < labels.length; i++) {
             tabWidths[i] = textPaint.measureText(labels[i]) + 2f * padH;
+            total += tabWidths[i];
+            if (i > 0) total += gap;
         }
-        int w = Math.round(tabWidths[0] + gap + tabWidths[1] + 0.5f);
+        int w = Math.round(total + 0.5f);
         setMeasuredDimension(resolveSize(w, widthSpec), resolveSize(heightPx, heightSpec));
         layoutTabRects();
     }
@@ -102,11 +105,16 @@ public class StickyTabsView extends View {
         for (int i = 0; i < labels.length; i++) {
             tabWidths[i] = textPaint.measureText(labels[i]) + 2f * padH;
         }
-        float total = tabWidths[0] + gap + tabWidths[1];
-        float x0 = Math.max(0f, (w - total) * 0.5f);
-        tabRects[0].set(x0, 0f, x0 + tabWidths[0], h);
-        float x1 = x0 + tabWidths[0] + gap;
-        tabRects[1].set(x1, 0f, x1 + tabWidths[1], h);
+        float total = 0f;
+        for (int i = 0; i < labels.length; i++) {
+            total += tabWidths[i];
+            if (i > 0) total += gap;
+        }
+        float x = Math.max(0f, (w - total) * 0.5f);
+        for (int i = 0; i < labels.length; i++) {
+            tabRects[i].set(x, 0f, x + tabWidths[i], h);
+            x += tabWidths[i] + gap;
+        }
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -118,17 +126,22 @@ public class StickyTabsView extends View {
 
         // Inactive base pills.
         pillPaint.setColor(SURFACE_IDLE);
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < tabRects.length; i++) {
             canvas.drawRoundRect(tabRects[i], r, r, pillPaint);
         }
 
-        // Sticky indicator geometry: travel between the tab centres, widen into a bridge mid-way.
-        final float t = Math.max(0f, Math.min(1f, progress));
+        // Sticky indicator geometry: travel between the two tab centres that bracket the current
+        // progress, widening into a bridge mid-switch.
+        final int last = tabRects.length - 1;
+        final float p = Math.max(0f, Math.min((float) last, progress));
+        final int from = Math.min(last - 1, (int) Math.floor(p));
+        final float t = Math.max(0f, Math.min(1f, p - from));
         final float neck = (float) Math.sin(Math.PI * t);       // 0 at both ends, 1 mid-switch
-        final float cA = tabRects[0].centerX();
-        final float cB = tabRects[1].centerX();
+        final float cA = tabRects[from].centerX();
+        final float cB = tabRects[from + 1].centerX();
         float cx = cA + (cB - cA) * t;
-        float baseW = tabRects[0].width() + (tabRects[1].width() - tabRects[0].width()) * t;
+        float baseW = tabRects[from].width()
+                + (tabRects[from + 1].width() - tabRects[from].width()) * t;
         float iw = Math.min(w, baseW + stretchPx * neck);
         float left = cx - iw * 0.5f;
         float right = cx + iw * 0.5f;
@@ -143,7 +156,7 @@ public class StickyTabsView extends View {
 
         // Labels: a tab's text turns white (and bold) as the teal pill covers it.
         final float cy = h * 0.5f;
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < tabRects.length; i++) {
             RectF tr = tabRects[i];
             float overlap = Math.max(0f, Math.min(right, tr.right) - Math.max(left, tr.left));
             float frac = tr.width() > 0 ? overlap / tr.width() : 0f;
@@ -192,7 +205,7 @@ public class StickyTabsView extends View {
 
     private int hitTab(float x, float y) {
         if (y < 0 || y > getHeight()) return -1;
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < tabRects.length; i++) {
             if (tabRects[i].contains(x, y)) return i;
         }
         return -1;

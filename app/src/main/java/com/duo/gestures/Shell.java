@@ -40,6 +40,7 @@ public final class Shell {
         public String pkg;
         public String cls;
         public String component; // pkg/cls
+        public boolean visible;  // its top task is currently visible on screen
 
         public String label(Context c) {
             if (pkg == null) return "未知应用";
@@ -66,6 +67,7 @@ public final class Shell {
     private static final Pattern P_ROOT = Pattern.compile("^RootTask id=(\\d+)\\b.*\\bdisplayId=(\\d+)");
     private static final Pattern P_TYPE = Pattern.compile("mActivityType=([A-Za-z_]+)");
     private static final Pattern P_TASK = Pattern.compile("taskId=(\\d+):\\s+(\\S+)\\s+bounds=.*?topActivity=ComponentInfo\\{([^/}]+)/([^}]*)\\}");
+    private static final Pattern P_VISIBLE = Pattern.compile("\\bvisible=(true|false)\\b");
     private static final Pattern P_DISPLAY = Pattern.compile("Display: mDisplayId=(\\d+)");
     private static final Pattern P_FOCUS = Pattern.compile("mCurrentFocus=Window\\{[0-9a-f]+\\s+u\\d+\\s+([^/}\\s]+)/([^}\\s]+)\\}");
     private static final Pattern P_TOP = Pattern.compile("mTopFocusedDisplayId=(-?\\d+)");
@@ -102,6 +104,8 @@ public final class Shell {
                     cur.pkg = km.group(3);
                     cur.cls = km.group(4);
                     cur.component = cur.pkg + "/" + cur.cls;
+                    Matcher vm = P_VISIBLE.matcher(l);
+                    if (vm.find()) cur.visible = "true".equals(vm.group(1));
                 }
             }
         }
@@ -119,12 +123,22 @@ public final class Shell {
                 && !SYSTEM_PKGS.contains(t.pkg);
     }
 
-    /** Recent app tasks ordered by z-order (top-most first), one per package. */
+    /** Recent app tasks ordered by z-order, with the apps currently on screen (foreground) first. */
     public static List<RootTask> getAppTasks() {
+        List<RootTask> all = getRootTasks();
+        List<RootTask> sorted = new ArrayList<>(all.size());
+        List<RootTask> foreground = new ArrayList<>();
+        List<RootTask> background = new ArrayList<>();
+        // Both displays can each have one foreground app; keep visible tasks ahead of background ones.
+        for (RootTask t : all) {
+            if (!isAppTask(t)) continue;
+            if (t.visible) foreground.add(t); else background.add(t);
+        }
+        sorted.addAll(foreground);
+        sorted.addAll(background);
         List<RootTask> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        for (RootTask t : getRootTasks()) {
-            if (!isAppTask(t)) continue;
+        for (RootTask t : sorted) {
             if (seen.add(t.pkg)) out.add(t);
         }
         return out;
@@ -170,6 +184,21 @@ public final class Shell {
         return null;
     }
 
+    /**
+     * Top-most app root task living on the given display, ignoring which window currently has
+     * input focus. Unlike {@link #getTopAppTask(int, Focus)} this still finds the app underneath
+     * our non-focusable console overlay (the overlay has focus there, but is not a root task).
+     */
+    public static RootTask getTopVisibleAppTask(int displayId) {
+        List<RootTask> tasks = getRootTasks();
+        // Prefer the task that is actually visible on that screen. Never fall back to a hidden
+        // background task: moving an invisible task looks like the button did nothing at all.
+        for (RootTask t : tasks) {
+            if (t.displayId == displayId && t.visible && isToggleableTask(t)) return t;
+        }
+        return null;
+    }
+
     public static boolean home(int displayId) {
         ShizukuExec.Result r = ShizukuExec.exec("input -d " + displayId + " keyevent 3", 5000);
         return r.code == 0;
@@ -177,6 +206,13 @@ public final class Shell {
 
     public static boolean back(int displayId) {
         ShizukuExec.Result r = ShizukuExec.exec("input -d " + displayId + " keyevent 4", 5000);
+        return r.code == 0;
+    }
+
+    /** Injects one key press (down + up) to the given display, used to replay a short press. */
+    public static boolean keyEvent(int displayId, int keyCode) {
+        ShizukuExec.Result r = ShizukuExec.exec(
+                "input -d " + displayId + " keyevent " + keyCode, 5000);
         return r.code == 0;
     }
 

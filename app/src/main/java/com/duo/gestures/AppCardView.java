@@ -97,7 +97,9 @@ public class AppCardView extends View {
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
 
-        float s = w / BASE_W;
+        // Scale the icon, strip, text and radius proportionally to the card's limiting dimension so a
+        // larger card never makes the icon / strip look oversized or overflow the card body.
+        float s = Math.min(w / BASE_W, h / (BASE_W * 1.06f));
         float rad = CARD_RADIUS * s;
         float stripH = CARD_STRIP * s;
 

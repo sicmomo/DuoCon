@@ -59,6 +59,10 @@ public class TopPullView extends View {
         stroke.setStrokeWidth(Math.max(1f, Util.dp(c, 1) * 0.8f));
         stroke.setColor(0x590F172A);
         setClickable(true);
+        // WindowManager gives TYPE_ACCESSIBILITY_OVERLAY a default translucent dark backdrop.
+        // On the lower display that shows up as a faint grey bar along the top edge. Clear it
+        // explicitly so the strip is purely a touch sensor with no visual fill of its own.
+        setBackgroundColor(android.graphics.Color.TRANSPARENT);
     }
 
     @Override
@@ -86,6 +90,10 @@ public class TopPullView extends View {
     @SuppressLint("ClickableViewAccessibility")
     @Override
     public boolean onTouchEvent(MotionEvent e) {
+        // The window itself is only 24dp tall at the very top of the screen. Any touch that
+        // reaches us started within that 24dp band — no Y filter needed. Android routes all
+        // subsequent MOVE/UP events to this window once ACTION_DOWN is consumed, so fast drags
+        // never lose events.
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 downX = e.getX();

@@ -91,7 +91,6 @@ public final class Actions {
             new SysDef("battery_saver", "切换省电模式", "打开 / 关闭省电模式", true),
             new SysDef("screenshot", "截屏", "截取当前下屏画面并保存到相册", false),
             new SysDef("sleep", "锁屏 / 息屏", "让屏幕休眠并锁屏", false),
-            new SysDef("blackout", "黑屏待机", "屏幕变黑待机，双击任意屏幕亮屏（屏幕保持最低亮度常亮，非真正息屏）", false),
             new SysDef("power_menu", "电源菜单", "长按电源键弹出电源菜单", false),
             new SysDef("notifications", "展开通知栏", "拉下系统通知栏", false),
             new SysDef("quick_settings", "展开快捷设置", "拉下系统快捷设置面板", false),
@@ -256,11 +255,6 @@ public final class Actions {
      */
     public static String run(Context ctx, String action, int displayId) {
         if (action == null) return null;
-        // Blackout standby is an in-app overlay action and needs no Shizuku permission.
-        if (action.equals(PREFIX_SYS + "blackout")) {
-            GestureService.enterBlackoutFromAction();
-            return null;
-        }
         if (!ShizukuExec.hasPermission()) return "需要 Shizuku 授权";
         if (action.startsWith(PREFIX_KEY)) {
             return runKey(action.substring(PREFIX_KEY.length()), displayId);
@@ -364,9 +358,6 @@ public final class Actions {
             }
             case "sleep":
                 ShizukuExec.exec("input keyevent 223", 3000);
-                return null;
-            case "blackout":
-                GestureService.enterBlackoutFromAction();
                 return null;
             case "power_menu":
                 ShizukuExec.exec("input keyevent --longpress 26", 4000);

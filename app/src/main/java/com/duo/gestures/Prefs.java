@@ -21,13 +21,14 @@ public final class Prefs {
     public static final String ACT_NONE = "none";
     public static final String ACT_HOME = "home";
     public static final String ACT_BACK = "back";
+    public static final String ACT_UPPER_EDGE = "upper_edge";
     public static final String ACT_RECENTS = "recents";
     public static final String ACT_FOCUS = "focus";
     public static final String ACT_TOGGLE = "toggle";
     public static final String ACT_LAUNCH = "launch";
 
-    public static final String[] ACTION_VALUES = {ACT_HOME, ACT_BACK, ACT_RECENTS, ACT_FOCUS, ACT_TOGGLE, ACT_LAUNCH, ACT_NONE};
-    public static final String[] ACTION_LABELS = {"回桌面", "返回", "最近任务", "切换屏幕焦点", "切换到另一块屏", "启动指定应用", "原生动作"};
+    public static final String[] ACTION_VALUES = {ACT_HOME, ACT_BACK, ACT_UPPER_EDGE, ACT_RECENTS, ACT_FOCUS, ACT_TOGGLE, ACT_LAUNCH, ACT_NONE};
+    public static final String[] ACTION_LABELS = {"回桌面", "返回", "上屏边缘默认动作", "最近任务", "切换屏幕焦点", "切换到另一块屏", "启动指定应用", "原生动作"};
 
     // Edge / corner gesture zones on the lower display.
     public static final int ZONE_LEFT = 0;
@@ -58,6 +59,8 @@ public final class Prefs {
     private static final String K_A11Y_HINTED = "a11y_hinted";
     private static final String K_RECENTS_MOVE = "recents_move_enabled";
     private static final String K_SHADE = "lower_shade_enabled";
+    private static final String K_SHADE_CARD_SCALE = "shade_card_scale";
+    private static final String K_SHADE_SHOW_MORE = "shade_show_more";
     private static final String K_TOP_PILL = "show_top_pill";
     private static final String K_BACK_DBL = "back_double_tap_enabled";
     private static final String K_BACK_DBL_MS = "back_double_tap_ms";
@@ -181,6 +184,16 @@ public final class Prefs {
     /** Lower display pull-down panel (app shortcuts). */
     public boolean shadeEnabled() { return sp.getBoolean(K_SHADE, true); }
     public void setShadeEnabled(boolean v) { sp.edit().putBoolean(K_SHADE, v).apply(); }
+    /** Console card size scale: 0.70 (small) .. 1.00 (standard) .. 1.40 (large). */
+    public float shadeCardScale() {
+        return clamp(sp.getFloat(K_SHADE_CARD_SCALE, 1f), 0.70f, 1.40f);
+    }
+    public void setShadeCardScale(float v) {
+        sp.edit().putFloat(K_SHADE_CARD_SCALE, clamp(v, 0.70f, 1.40f)).apply();
+    }
+    /** Whether the last cell of the collapsed app grid is the "更多" entry (off = show every app). */
+    public boolean shadeShowMore() { return sp.getBoolean(K_SHADE_SHOW_MORE, true); }
+    public void setShadeShowMore(boolean v) { sp.edit().putBoolean(K_SHADE_SHOW_MORE, v).apply(); }
 
     /** Small handle pill at the very top of the lower display hinting the pull-down gesture. */
     public boolean showTopPill() { return sp.getBoolean(K_TOP_PILL, true); }
@@ -679,6 +692,10 @@ public final class Prefs {
     }
 
     private static int clamp(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    private static float clamp(float v, float lo, float hi) {
         return Math.max(lo, Math.min(hi, v));
     }
 }

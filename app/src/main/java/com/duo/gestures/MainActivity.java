@@ -45,7 +45,7 @@ public class MainActivity extends Activity {
     private View dotA11y, dotShizuku;
     private TextView tvA11yStatus, tvShizukuStatus, tvPadStatus, tvUpperRes, tvLowerRes;
     private TextView tvHeightValue, tvHoldValue, tvBackValue, tvDoubleValue, tvPickedApp, tvShadeApps, tvEdgeSummary, tvVibrateValue, tvNotifyAccess, tvConsoleKeys;
-    private Button btnA11y, btnShizuku, btnSwipeAction, btnHoldAction, btnPickApp, btnShadeApps, btnEdgeSettings, btnBlackout, btnNotifyAccess, btnConsoleKeys;
+    private Button btnA11y, btnShizuku, btnSwipeAction, btnHoldAction, btnPickApp, btnShadeApps, btnEdgeSettings, btnNotifyAccess, btnConsoleKeys;
     private Switch swMaster, swLower, swPill, swBack, swRecentsMove, swShade, swTopPill, swDoubleTap, swVibrate, swPanelStatus;
     private SeekBar sbHeight, sbHoldDelay, sbBackMs, sbDoubleTapMs, sbVibrate;
 
@@ -131,8 +131,7 @@ public class MainActivity extends Activity {
         btnPickApp = findViewById(R.id.btnPickApp);
         btnShadeApps = findViewById(R.id.btnShadeApps);
         btnEdgeSettings = findViewById(R.id.btnEdgeSettings);
-        btnBlackout = findViewById(R.id.btnBlackout);
-        btnNotifyAccess = findViewById(R.id.btnNotifyAccess);
+                btnNotifyAccess = findViewById(R.id.btnNotifyAccess);
         swMaster = findViewById(R.id.swMaster);
         swLower = findViewById(R.id.swLower);
         swPill = findViewById(R.id.swPill);
@@ -190,8 +189,7 @@ public class MainActivity extends Activity {
         btnShadeApps.setOnClickListener(v -> showShortcutCustomizeDialog());
         btnConsoleKeys.setOnClickListener(v -> showConsoleKeysDialog());
         btnEdgeSettings.setOnClickListener(v -> showEdgeGestureDialog());
-        btnBlackout.setOnClickListener(v -> GestureService.enterBlackoutFromAction());
-        btnNotifyAccess.setOnClickListener(v -> openNotificationAccess());
+                btnNotifyAccess.setOnClickListener(v -> openNotificationAccess());
         btnA11y.setOnClickListener(v -> onA11yButton());
         btnShizuku.setOnClickListener(v -> onShizukuButton());
 
@@ -279,7 +277,7 @@ public class MainActivity extends Activity {
 
         String comp = prefs.targetComponent();
         if (comp == null || comp.isEmpty()) {
-            tvPickedApp.setText("未选择（动作为“启动指定应用”时生效）");
+            tvPickedApp.setText("未选择");
             tvPickedApp.setTextColor(getColor(R.color.ink2));
         } else {
             String label = prefs.targetLabel().isEmpty() ? comp : prefs.targetLabel();
@@ -294,7 +292,7 @@ public class MainActivity extends Activity {
         }
         btnPickApp.setAlpha(launchUsed ? 1f : 0.55f);
 
-        tvShadeApps.setText(AppCatalog.sortLabel(prefs.sortMode()) + " · 默认 15 格");
+        tvShadeApps.setText(AppCatalog.sortLabel(prefs.sortMode()) + " · 卡片 " + Math.round(prefs.shadeCardScale() * 100f) + "%");
         refreshConsoleKeySummary();
 
         refreshEdgeSummary();
@@ -303,10 +301,10 @@ public class MainActivity extends Activity {
     private void refreshEdgeSummary() {
         int n = prefs.edgeEnabledCount();
         if (n == 0) {
-            tvEdgeSummary.setText("已启用 0 / 6 · 默认关闭，点击「设置」开启");
+            tvEdgeSummary.setText("已启用 0 / 6 个区域");
             tvEdgeSummary.setTextColor(getColor(R.color.ink2));
         } else {
-            tvEdgeSummary.setText("已启用 " + n + " / 6 个区域 · 点击「设置」调整");
+            tvEdgeSummary.setText("已启用 " + n + " / 6 个区域");
             tvEdgeSummary.setTextColor(getColor(R.color.green));
         }
     }
@@ -343,9 +341,9 @@ public class MainActivity extends Activity {
         boolean a11y = isA11yEnabled();
         setDot(dotA11y, a11y ? R.color.green : R.color.grayDot);
         if (a11y) {
-            tvA11yStatus.setText(GestureService.instance != null ? "已开启 · 服务运行中" : "已开启 · 服务启动中…");
+            tvA11yStatus.setText(GestureService.instance != null ? "运行中" : "启动中…");
         } else {
-            tvA11yStatus.setText("未开启，下屏手势条与返回键长按尚未生效");
+            tvA11yStatus.setText("未开启");
         }
         btnA11y.setText(a11y ? "设置" : "开启");
 
@@ -353,17 +351,17 @@ public class MainActivity extends Activity {
         boolean granted = alive && ShizukuExec.hasPermission();
         if (granted) {
             setDot(dotShizuku, R.color.green);
-            tvShizukuStatus.setText("已授权 · 可执行跨屏指令");
+            tvShizukuStatus.setText("已授权");
             btnShizuku.setText("已授权");
             btnShizuku.setEnabled(false);
         } else if (alive) {
             setDot(dotShizuku, R.color.amber);
-            tvShizukuStatus.setText("服务运行中 · 等待授权");
+            tvShizukuStatus.setText("等待授权");
             btnShizuku.setText("授权");
             btnShizuku.setEnabled(true);
         } else {
             setDot(dotShizuku, R.color.grayDot);
-            tvShizukuStatus.setText("未运行 · 请先启动 Shizuku 服务");
+            tvShizukuStatus.setText("服务未运行");
             btnShizuku.setText("启动");
             btnShizuku.setEnabled(true);
         }
@@ -374,9 +372,7 @@ public class MainActivity extends Activity {
     private void refreshNotifyAccess() {
         if (tvNotifyAccess == null || btnNotifyAccess == null) return;
         boolean on = DuoNotificationListener.isEnabled(this);
-        tvNotifyAccess.setText(on
-                ? "已授权 · 面板状态条显示应用通知图标"
-                : "未授权 · 面板无法读取通知图标，点击「去授权」开启");
+        tvNotifyAccess.setText(on ? "已授权" : "未授权");
         tvNotifyAccess.setTextColor(getColor(on ? R.color.green : R.color.ink2));
         btnNotifyAccess.setText(on ? "已授权" : "去授权");
     }
@@ -404,21 +400,21 @@ public class MainActivity extends Activity {
             s = "总开关已关闭";
             color = R.color.ink2;
         } else if (!prefs.lowerEnabled()) {
-            s = "下屏手势条已停用";
+            s = "手势条已停用";
             color = R.color.ink2;
         } else if (!a11y) {
-            s = "等待开启无障碍服务";
+            s = "需开启无障碍服务";
             color = R.color.ink2;
         } else if (GestureService.instance == null) {
-            s = "无障碍已开启，服务连接中…";
+            s = "服务连接中…";
             color = R.color.amber;
         } else if (!ShizukuExec.hasPermission()) {
-            s = "手势条运行中，Shizuku 未授权时手势动作无法执行";
+            s = "Shizuku 未授权";
             color = R.color.amber;
         } else {
             s = prefs.shadeEnabled()
-                    ? "手势条运行中：下屏底部上滑，顶部下滑打开快捷应用面板"
-                    : "手势条运行中：在下屏底部上滑即可使用";
+                    ? "运行中：底部上滑 · 顶部下滑控制台"
+                    : "运行中：底部上滑";
             color = R.color.green;
         }
         tvPadStatus.setText(s);
@@ -479,7 +475,7 @@ public class MainActivity extends Activity {
                 ui.postDelayed(this::refreshStatus, 700);
             });
         } else {
-            toast("Shizuku 未授权，请在系统无障碍设置中手动开启「双屏手势」");
+            toast("Shizuku 未授权，请在系统无障碍设置中手动开启「双屏手势助手」");
             openA11ySettings();
         }
     }
@@ -540,11 +536,11 @@ public class MainActivity extends Activity {
             labels.add(actionDesc(v));
             values.add(v);
         }
-        labels.add("按键映射…（" + (cur.startsWith(Actions.PREFIX_KEY) ? Prefs.labelOf(this, cur) : "选择要模拟的按键") + "）");
+        labels.add("按键映射…" + (cur.startsWith(Actions.PREFIX_KEY) ? "（" + Prefs.labelOf(this, cur) + "）" : ""));
         values.add(CAT_KEY);
-        labels.add("磁贴开关…（" + (cur.startsWith(Actions.PREFIX_TILE) ? Prefs.labelOf(this, cur) : "选择快捷设置磁贴") + "）");
+        labels.add("磁贴开关…" + (cur.startsWith(Actions.PREFIX_TILE) ? "（" + Prefs.labelOf(this, cur) + "）" : ""));
         values.add(CAT_TILE);
-        labels.add("系统开关 / 快捷选项…（" + (cur.startsWith(Actions.PREFIX_SYS) ? Prefs.labelOf(this, cur) : "Wi‑Fi、深色模式、截屏等") + "）");
+        labels.add("系统开关 / 快捷选项…" + (cur.startsWith(Actions.PREFIX_SYS) ? "（" + Prefs.labelOf(this, cur) + "）" : ""));
         values.add(CAT_SYS);
 
         int checked = Prefs.ACTION_VALUES.length - 1;
@@ -639,9 +635,7 @@ public class MainActivity extends Activity {
                     if (e.appLabel != null && !e.appLabel.isEmpty() && !e.appLabel.equals(e.label)) {
                         sb.append("（").append(e.appLabel).append("）");
                     }
-                    sb.append("\n").append(e.inPanel
-                            ? "已在快捷设置面板中，可直接点击生效"
-                            : "未加入快捷设置面板，需先加入面板才能点击生效");
+                    sb.append("\n").append(e.inPanel ? "已在快捷设置面板中" : "需先加入快捷设置面板");
                     labels[i] = sb.toString();
                     if (curComp != null && curComp.equals(e.component)) checked = i;
                 }
@@ -666,19 +660,21 @@ public class MainActivity extends Activity {
     private static String actionDesc(String v) {
         switch (v) {
             case Prefs.ACT_HOME:
-                return "回桌面（回到下屏桌面）";
+                return "回桌面（下屏）";
             case Prefs.ACT_BACK:
-                return "返回（下屏返回上一级）";
+                return "返回（下屏）";
+            case Prefs.ACT_UPPER_EDGE:
+                return "上屏边缘默认动作（上屏返回）";
             case Prefs.ACT_RECENTS:
-                return "最近任务（在下屏弹出任务卡片）";
+                return "最近任务（下屏）";
             case Prefs.ACT_FOCUS:
-                return "切换屏幕焦点（把输入焦点切到另一块屏）";
+                return "切换屏幕焦点（上屏 ⇄ 下屏）";
             case Prefs.ACT_TOGGLE:
-                return "切换到另一块屏（把当前焦点屏的应用移到另一块屏）";
+                return "切换到另一块屏（移动当前应用）";
             case Prefs.ACT_LAUNCH:
-                return "启动指定应用（在下屏打开主界面所选的 App）";
+                return "启动指定应用";
             default:
-                return "原生动作（跟随系统默认：上滑回桌面、上滑停顿最近任务、边缘内滑返回）";
+                return "原生动作（跟随系统默认）";
         }
     }
 
@@ -731,7 +727,7 @@ public class MainActivity extends Activity {
         sv.addView(wrap);
 
         TextView hint = new TextView(this);
-        hint.setText("为下屏左、右两侧边缘分别设置「内滑」与「内滑停顿」动作。每条边沿屏幕边缘分为三段：上方靠近直角的位置（左上角 / 右上角）、中段（左侧边缘 / 右侧边缘）、下方靠近直角的位置（左下角 / 右下角），热区都是一条沿边缘的细长条。每个动作可选：基础动作（回桌面 / 返回 / 最近任务 / 切换屏幕焦点 / 切换到另一块屏 / 启动指定应用 / 原生动作）、按键映射、磁贴开关（快捷设置磁贴）、系统开关与快捷选项（Wi‑Fi、蓝牙、飞行模式、勿扰、深色模式、自动旋转、定位、省电模式、截屏、锁屏、通知栏等）。没有配置或选择「原生动作」的手势会执行系统原生动作（底部上滑回桌面、上滑停顿最近任务、边缘内滑返回）。「切换屏幕焦点」把输入焦点切到另一块屏并显示焦点特效；「切换到另一块屏」把当前焦点屏正在运行的应用移到另一块屏。手势过程使用震动反馈（可在主界面开关并调节强度）；动作触发后会在下屏顶部显示简短提示。默认全部关闭；开启后对应区域会显示细条提示。开启任意区域会通过 Shizuku 关闭下屏系统边缘返回手势（上屏不受影响），避免与热区冲突。");
+        hint.setText("为下屏左右边缘的上 / 中 / 下三段区域分别设置「内滑」与「内滑停顿」动作。动作为空或「原生动作」时使用系统默认行为；开启任意区域后会关闭下屏系统边缘返回，上屏不受影响。");
         hint.setTextSize(12);
         hint.setTextColor(getColor(R.color.ink2));
         hint.setLineSpacing(0f, 1.15f);
@@ -739,15 +735,15 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         // --- hot zone sizing ---
-        addEdgeSlider(wrap, "左右边缘宽度", "dp", prefs.edgeWidthDp(), 8, 32, new IntSetter() {
+        addEdgeSlider(wrap, "边缘宽度", "dp", prefs.edgeWidthDp(), 8, 32, new IntSetter() {
             @Override public void set(int v) { prefs.setEdgeWidthDp(v); onConfigChanged(); }
         });
-        addEdgeSlider(wrap, "角落热区长度（沿边缘）", "dp", prefs.cornerLengthDp(), 60, 160, new IntSetter() {
+        addEdgeSlider(wrap, "角落热区长度", "dp", prefs.cornerLengthDp(), 60, 160, new IntSetter() {
             @Override public void set(int v) { prefs.setCornerLengthDp(v); onConfigChanged(); }
         });
 
         Switch swPill = new Switch(this);
-        swPill.setText("显示边缘提示条（细条）");
+        swPill.setText("显示边缘提示条");
         swPill.setTextColor(getColor(R.color.ink));
         swPill.setTextSize(14f);
         swPill.setChecked(prefs.showEdgePill());
@@ -916,7 +912,7 @@ public class MainActivity extends Activity {
         if (tvConsoleKeys == null) return;
         List<int[]> bs = prefs.consoleBindings();
         if (bs.isEmpty()) {
-            tvConsoleKeys.setText("未设置 · 点击「设置」添加");
+            tvConsoleKeys.setText("未设置");
             tvConsoleKeys.setTextColor(getColor(R.color.ink2));
             return;
         }
@@ -949,7 +945,7 @@ public class MainActivity extends Activity {
         sv.addView(wrap);
 
         TextView hint = new TextView(this);
-        hint.setText("给下屏应用控制台设置实体按键快捷键：可选短按、长按、短按两次，再选 Select / Start 等按键，或现场按下任意手柄键捕获。按下快捷键会打开控制台，控制台已打开时再按一次即收起。可同时设置多组（每个按键只能有一种触发方式）。注意：设为快捷键的按键会被本功能独占，不再传给正在运行的应用；电源、音量、返回、主页、最近任务与方向键不可设置。");
+        hint.setText("设置实体按键快捷开合控制台。可添加多组，每个按键只绑定一种触发方式；「短按」绑定会独占该键，「长按」或「短按两次」下未触发的普通短按仍会传给前台应用。");
         hint.setTextSize(12);
         hint.setTextColor(getColor(R.color.ink2));
         hint.setLineSpacing(0f, 1.15f);
@@ -1053,11 +1049,7 @@ public class MainActivity extends Activity {
     }
 
     private void showConsoleTriggerPicker(final List<int[]> bindings, final Runnable rebuild) {
-        String[] labels = {
-                "短按（按下立刻打开 / 收起）",
-                "长按（按住达到设定时长立刻打开 / 收起）",
-                "短按两次（连续短按两下打开 / 收起）"
-        };
+        String[] labels = {"短按", "长按", "短按两次"};
         new AlertDialog.Builder(this)
                 .setTitle("选择触发方式")
                 .setSingleChoiceItems(labels, -1, (d, which) -> {
@@ -1076,7 +1068,7 @@ public class MainActivity extends Activity {
             labels.add(Prefs.CONSOLE_KEY_LABELS[i]);
             codes.add(Prefs.CONSOLE_KEY_CODES[i]);
         }
-        labels.add("按下按键捕获…（任意手柄键）");
+        labels.add("按下按键捕获…");
         codes.add(CAPTURE_KEY);
 
         AlertDialog dlg = new AlertDialog.Builder(this)
@@ -1103,7 +1095,7 @@ public class MainActivity extends Activity {
     private void showConsoleKeyCapture(final int mode, final List<int[]> bindings,
                                         final Runnable rebuild) {
         TextView tv = new TextView(this);
-        tv.setText("请按下要用作快捷键的按键…\n\n不支持电源、音量、返回、主页、最近任务与方向键");
+        tv.setText("请按下要绑定的按键…\n\n不支持电源、音量、返回、主页、最近任务与方向键");
         tv.setTextSize(15f);
         tv.setTextColor(getColor(R.color.ink));
         tv.setGravity(Gravity.CENTER);
@@ -1156,35 +1148,12 @@ public class MainActivity extends Activity {
         wrap.setPadding(padH, Util.dp(this, 4), padH, 0);
 
         TextView hint = new TextView(this);
-        hint.setText("下拉面板显示所有已安装应用：顶部菜单（全部 / 游戏 / 模拟器 / 系统应用）可点按或按 L1 / R1 切换；右上角按钮打开排序菜单，含按名称 / 最近使用时间 / 启动次数的升降序与自定义顺序。选「自定义顺序」后可在面板中长按拖动图标重排并自动记忆，也可用下方 ↑ ↓ 调整。");
+        hint.setText("选择排序方式；选「自定义顺序」后，可在控制台长按拖动图标，或点下方 ↑ ↓ 调整顺序。");
         hint.setTextSize(12);
         hint.setTextColor(getColor(R.color.ink2));
         hint.setLineSpacing(0f, 1.15f);
         wrap.addView(hint, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        java.util.Set<String> dualOn = prefs.dualScreenApps();
-        java.util.Set<String> dualOff = prefs.dualScreenOff();
-        int dualCount = 0;
-        for (AppCatalog.Item it : items) {
-            if ((it.dual || dualOn.contains(it.pkg())) && !dualOff.contains(it.pkg())) dualCount++;
-        }
-        TextView dualBtn = new TextView(this);
-        dualBtn.setText("双屏应用（上下屏同时使用）：" + dualCount + " 个 · 点击设置");
-        dualBtn.setTextSize(12.5f);
-        dualBtn.setGravity(Gravity.CENTER);
-        dualBtn.setTextColor(getColor(R.color.chipText));
-        GradientDrawable dualBg = new GradientDrawable();
-        dualBg.setCornerRadius(Util.dp(this, 12));
-        dualBg.setColor(0x229DB8FF);
-        dualBtn.setBackground(dualBg);
-        dualBtn.setPadding(Util.dp(this, 8), Util.dp(this, 9), Util.dp(this, 8), Util.dp(this, 9));
-        dualBtn.setClickable(true);
-        dualBtn.setOnClickListener(v -> showDualScreenAppsDialog());
-        LinearLayout.LayoutParams dualLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        dualLp.topMargin = Util.dp(this, 10);
-        wrap.addView(dualBtn, dualLp);
 
         final LinearLayout sortRow = new LinearLayout(this);
         sortRow.setOrientation(LinearLayout.VERTICAL);
@@ -1316,85 +1285,6 @@ public class MainActivity extends Activity {
                 .setTitle("应用排序（共 " + order.size() + " 个）")
                 .setView(wrap)
                 .setPositiveButton("完成", (d, w) -> refreshLabels())
-                .create();
-        dlg.show();
-        if (dlg.getWindow() != null) {
-            dlg.getWindow().setLayout(
-                    (int) (getResources().getDisplayMetrics().widthPixels * 0.86f),
-                    WindowManager.LayoutParams.WRAP_CONTENT);
-        }
-    }
-
-    /**
-     * Apps checked here are launched on the upper display so their TYPE_PRESENTATION companion
-     * window can use the lower display (Peanuts Native and other dual-screen titles). Unchecked
-     * apps keep the normal "open on lower display" behaviour of the pull-down panel.
-     */
-    private void showDualScreenAppsDialog() {
-        final List<AppCatalog.Item> items = AppCatalog.load(this, prefs);
-        final java.util.Set<String> on = new java.util.HashSet<>(prefs.dualScreenApps());
-        final java.util.Set<String> off = new java.util.HashSet<>(prefs.dualScreenOff());
-        int initial = 0;
-        for (AppCatalog.Item it : items) {
-            if ((it.dual || on.contains(it.pkg())) && !off.contains(it.pkg())) initial++;
-        }
-
-        final LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        int padH = Util.dp(this, 20);
-        wrap.setPadding(padH, Util.dp(this, 4), padH, 0);
-
-        TextView hint = new TextView(this);
-        hint.setText("已按名称自动识别 " + initial + " 个。勾选的应用从下拉面板打开时：主界面在上屏、副屏内容在下屏；未勾选的只在下屏打开。运行中检测到副屏窗口的应用也会自动加入。");
-        hint.setTextSize(12);
-        hint.setTextColor(getColor(R.color.ink2));
-        hint.setLineSpacing(0f, 1.15f);
-        wrap.addView(hint, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        final ScrollView sv = new ScrollView(this);
-        sv.setVerticalScrollBarEnabled(true);
-        sv.setScrollbarFadingEnabled(false);
-        final LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(0, Util.dp(this, 6), Util.dp(this, 4), Util.dp(this, 4));
-        sv.addView(list);
-        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, Util.dp(this, 230));
-        svLp.topMargin = Util.dp(this, 8);
-        wrap.addView(sv, svLp);
-
-        for (final AppCatalog.Item it : items) {
-            final String pkg = it.pkg();
-            android.widget.CheckBox cb = new android.widget.CheckBox(this);
-            cb.setText(it.label);
-            cb.setTextSize(14.5f);
-            cb.setTextColor(getColor(R.color.ink));
-            cb.setSingleLine(true);
-            cb.setEllipsize(TextUtils.TruncateAt.END);
-            cb.setChecked((it.dual || on.contains(pkg)) && !off.contains(pkg));
-            cb.setOnCheckedChangeListener((b, checked) -> {
-                if (checked) {
-                    off.remove(pkg);
-                    if (!it.dual) on.add(pkg);
-                } else {
-                    off.add(pkg);
-                    on.remove(pkg);
-                }
-            });
-            list.addView(cb, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, Util.dp(this, 42)));
-        }
-
-        AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("双屏应用（上下屏同时使用）")
-                .setView(wrap)
-                .setPositiveButton("完成", (d, w) -> {
-                    prefs.setDualScreenApps(on);
-                    prefs.setDualScreenOff(off);
-                    refreshLabels();
-                })
-                .setNegativeButton("取消", null)
                 .create();
         dlg.show();
         if (dlg.getWindow() != null) {

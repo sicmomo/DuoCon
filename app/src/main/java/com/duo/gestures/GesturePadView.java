@@ -82,9 +82,9 @@ public class GesturePadView extends View {
         this.callback = cb;
         this.showPill = showPill;
         this.holdDelayMs = Math.max(120, holdDelayMs);
-        this.pillW = Util.dp(c, 108);
-        this.pillH = Math.max(Util.dp(c, 4), 4f);
-        this.pillBottom = Util.dp(c, 7);
+        this.pillW = Util.dp(c, 120);
+        this.pillH = Math.max(Util.dp(c, 5), 5f);
+        this.pillBottom = Util.dp(c, 8);
         this.moveSlop = Util.dp(c, 3);
         this.holdSlop = Util.dp(c, 8);
         this.tapSlop = Util.dp(c, 12);
@@ -93,12 +93,15 @@ public class GesturePadView extends View {
         pillStroke.setStrokeWidth(Math.max(1f, Util.dp(c, 1) * 0.8f));
         pillStroke.setColor(0x590F172A);
         setClickable(true);
+        // Same as TopPullView: strip the default translucent dark backdrop so the bottom gesture
+        // sensor doesn't show up as a faint grey bar along the very bottom edge.
+        setBackgroundColor(android.graphics.Color.TRANSPARENT);
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        threshold = Math.max(Util.dp(getContext(), 24), h * 0.85f);
+        threshold = Math.max(Util.dp(getContext(), 32), h * 0.85f);
     }
 
     @Override
@@ -109,10 +112,39 @@ public class GesturePadView extends View {
         float h = getHeight();
         if (w <= 0 || h <= 0) return;
         float cx = w / 2f;
+        // On the lower screen the window is only ~6dp tall (a thin bottom-edge band). A pill
+        // can't fit inside it — skip the static pill and rely on the drag "tail" for feedback.
+        boolean thinWindow = h < pillBottom + pillH + 4;
         float cy = h - pillBottom - pillH / 2f;
+
+        // While dragging, grow a vertical progress "tail" from the bottom edge upward so the
+        // user can see the gesture being recognised. The tail grows with progress regardless of
+        // whether we can also draw a static pill.
+        if (dragActive && progress > 0.01f) {
+            float tailH = progress * h * 6f;
+            if (tailH > 1f) {
+                RectF tail = new RectF(
+                        cx - pillW * 0.18f, h - tailH,
+                        cx + pillW * 0.18f, h);
+                Paint tailPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                tailPaint.setColor(crossed ? 0xFF2AA79B : 0x66FFFFFF);
+                tailPaint.setAlpha((int) (200 * progress));
+                canvas.drawRoundRect(tail, pillW * 0.18f, pillW * 0.18f, tailPaint);
+            }
+        }
+
+        if (thinWindow) return;
+
         pillRect.set(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f);
-        float base = dragActive ? 0.62f : 0.72f;
-        pillFill.setAlpha((int) (255 * (base + 0.28f * progress)));
+        // Crossed state: pill turns teal so the user knows releasing will fire the action.
+        if (crossed) {
+            pillFill.setColor(0xFF2AA79B);
+            pillFill.setAlpha(230);
+        } else {
+            pillFill.setColor(0xFFFFFFFF);
+            float base = dragActive ? 0.62f : 0.72f;
+            pillFill.setAlpha((int) (255 * (base + 0.28f * progress)));
+        }
         float r = pillH / 2f;
         canvas.drawRoundRect(pillRect, r, r, pillFill);
         canvas.drawRoundRect(pillRect, r, r, pillStroke);

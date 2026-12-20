@@ -29,4 +29,8 @@ public final class Bg {
     public static void main(Runnable r) {
         MAIN.post(r);
     }
+
+    public static void mainDelayed(Runnable r, long ms) {
+        MAIN.postDelayed(r, ms);
+    }
 }

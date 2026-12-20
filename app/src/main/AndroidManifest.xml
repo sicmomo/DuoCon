@@ -3,8 +3,10 @@
 
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- 文档助手：读取本机的 txt / html / pdf 文档（在系统设置中授予「所有文件访问权限」） -->
+    <!-- 攻略助手：读取本机的 txt / html / pdf 文档（在系统设置中授予「所有文件访问权限」） -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- 分屏助手：调节上屏媒体音量（AudioManager.setStreamVolume） -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- 不申请 INTERNET 权限：HTML 只用 WebView 离线渲染本地文件，应用仍然不联网 -->
 
     <queries>
@@ -44,6 +46,9 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <!-- AudioRouteService is a Shizuku UserService (runs as shell uid) and is not an Android
+             Service component, so it needs no <service> declaration here. -->
 
         <!-- Optional: shows app notification icons in the pull-down panel (user grants notification access) -->
         <service
