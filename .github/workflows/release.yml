@@ -33,22 +33,30 @@ jobs:
         uses: android-actions/setup-android@v3
 
       - name: Build release APK
-        working-directory: .
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+        run: bash gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Resolve tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk=apk/DuoGestures-${TAG}.apk" >> "$GITHUB_OUTPUT"
 
       - name: Rename APK
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if [ -z "$TAG" ] || [ "$TAG" = "refs/tags" ]; then TAG="${{ github.event.inputs.tag }}"; fi
           mkdir -p apk
-          cp app/build/outputs/apk/release/app-release.apk "apk/DuoGestures-${TAG}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "${{ steps.meta.outputs.apk }}"
           ls -la apk/
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          name: "${{ github.event.inputs.tag || github.ref_name }} · DuoCon 双屏助手大更新"
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "${{ steps.meta.outputs.tag }} · DuoCon 双屏助手大更新"
           body: |
             ## 更新内容
 
@@ -59,5 +67,5 @@ jobs:
             - 手势条优化（底部热区 12dp，去除多余成功提示）
             - 所有页面顶部下拉均可进入快捷控制
             - 页面切换改为淡入淡出，修复滑动跳帧与边界越界问题
-          files: apk/*.apk
+          files: ${{ steps.meta.outputs.apk }}
           generate_release_notes: false
