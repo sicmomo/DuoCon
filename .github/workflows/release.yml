@@ -33,12 +33,16 @@ jobs:
           java-version: '17'
 
       # The runner image already ships the Android command-line tools; only the SDK packages
-      # named in build.gradle (compileSdk 36) have to be present.
+      # named in build.gradle (compileSdk 36) have to be present. sdkmanager is not on PATH,
+      # so locate it under cmdline-tools/<version>/bin.
       - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" > /dev/null
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          SDKM="$(ls -d "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          echo "sdkmanager=$SDKM"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" "platform-tools" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+          echo "sdk.dir=$SDK_ROOT" > local.properties
 
       - name: Build release APK
         run: |
