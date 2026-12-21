@@ -88,7 +88,7 @@
 
 ## 安装与使用
 
-1. 下载 [Releases](https://github.com/sicmomo/DuoGestures/releases) 中的 `DuoCon-<版本>.apk` 并安装；或按下方「构建」自行编译。
+1. 下载 [Releases](https://github.com/sicmomo/DuoCon/releases) 中的 `DuoCon-<版本>.apk` 并安装；或按下方「构建」自行编译。
 2. 安装并启动 **Shizuku**（按 Shizuku 应用内指引：无线调试配对 / adb 启动）。
 3. 打开「DuoCon」：
    - 点击 Shizuku 授权，弹窗选择始终允许；
