@@ -44,7 +44,7 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "apk=apk/DuoGestures-${TAG}.apk" >> "$GITHUB_OUTPUT"
+          echo "apk=apk/DuoCon-${TAG}.apk" >> "$GITHUB_OUTPUT"
 
       - name: Rename APK
         run: |
