@@ -1,7 +1,7 @@
 name: Release
 
 # Builds the release APK and attaches it to the GitHub Release for the pushed tag.
-# Triggered automatically when a tag matching v* is pushed (e.g. v1.3.1).
+# Triggered automatically when a tag matching v* is pushed (e.g. v1.3.2).
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to release (e.g. v1.3.1)'
+        description: 'Tag to release (e.g. v1.3.2)'
         required: true
 
 permissions:
@@ -19,6 +19,9 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,11 +32,18 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # The runner image already ships the Android command-line tools; only the SDK packages
+      # named in build.gradle (compileSdk 36) have to be present.
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
 
       - name: Build release APK
-        run: bash gradlew assembleRelease --no-daemon --stacktrace
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Resolve tag
         id: meta
@@ -56,16 +66,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: "${{ steps.meta.outputs.tag }} · DuoCon 双屏助手大更新"
+          name: "${{ steps.meta.outputs.tag }} · DuoCon 双屏助手"
           body: |
             ## 更新内容
 
-            - 控制台改版为 4 标签页
-            - 新增「最近应用」页面
-            - 快捷控制支持媒体播放控制与音量调节
-            - 新增「屏幕助手」与「攻略助手」
-            - 手势条优化（底部热区 12dp，去除多余成功提示）
-            - 所有页面顶部下拉均可进入快捷控制
-            - 页面切换改为淡入淡出，修复滑动跳帧与边界越界问题
+            - 「最近应用」更名为「后台应用」，底部上滑面板同步改名
+            - 移除「屏幕助手」页
+            - 控制台默认打开「所有应用」，新增「最近安装」视图（末尾为返回卡片）
+            - 顶部时间行只显示时间，不再显示日期
+            - 电量百分比绘制在电池图标内（iOS 风格）
+            - 攻略助手页下滑不再触发快捷控制
           files: ${{ steps.meta.outputs.apk }}
           generate_release_notes: false
