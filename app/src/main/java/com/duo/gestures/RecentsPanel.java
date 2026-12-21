@@ -114,7 +114,7 @@ public class RecentsPanel extends FrameLayout {
         header.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(wc);
-        title.setText("最近任务");
+        title.setText("后台应用");
         title.setTextColor(TEXT_MAIN);
         title.setTextSize(18);
         title.getPaint().setFakeBoldText(true);

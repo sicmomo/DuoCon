@@ -85,11 +85,7 @@ public class ShadePanel extends FrameLayout {
          * small focusable input window on the lower display while true.
          */
         void onConsoleImeFocus(boolean focused, String value, String hint, int topPx);
-        /** 分屏助手: move the hardware input focus to the requested display. */
-        void onConsoleFocusDisplay(int displayId);
-        /** 分屏助手 changed screens and moved input focus; remember it for when the console closes. */
-        void onConsoleRememberFocus(int displayId);
-        /** 分屏助手 moved an app and wants the console to hide, leaving focus on focusDisplay. */
+        /** 后台应用 moved an app and wants the console to hide, leaving focus on focusDisplay. */
         void onHideConsoleRequested(int focusDisplay);
     }
 
@@ -150,7 +146,7 @@ public class ShadePanel extends FrameLayout {
     private FrameLayout pageStack;
     private StickyTabsView tabs;
     private LinearLayout ctxHost;
-    private float pageProgress = 0f;           // 0 = 最近应用, 1 = 所有应用, 2 = 屏幕助手, 3 = 攻略助手
+    private float pageProgress = 0f;           // 0 = 后台应用, 1 = 所有应用, 2 = 攻略助手
     private ValueAnimator pageAnimator;
     private VelocityTracker vt;
     private int cardPadXPx;
@@ -161,8 +157,6 @@ public class ShadePanel extends FrameLayout {
     private static final long FS_HINT_MS = 2800;
     /** In-console document reader ("攻略助手"), a peer tab of the app grid. */
     private CompanionPanel companion;
-    /** Screen / app routing / output-device helpers ("分屏助手"), the second peer tab. */
-    private ScreenPanel screen;
 
     // Second pull-down quick controls: brightness (双屏 / 上屏 / 下屏), volume + mute,
     // media transport and sound-output device selection.
@@ -219,14 +213,13 @@ public class ShadePanel extends FrameLayout {
         }
     };
 
-    // Four peer tabs in the header row: 0 = 最近应用, 1 = 所有应用, 2 = 屏幕助手, 3 = 攻略助手.
+    // Three peer tabs in the header row: 0 = 后台应用, 1 = 所有应用, 2 = 攻略助手.
     private static final int PAGE_RECENT = 0;
     private static final int PAGE_APPS = 1;
-    private static final int PAGE_SCREEN = 2;
-    private static final int PAGE_COMPANION = 3;
-    private static final int PAGE_COUNT = 4;
+    private static final int PAGE_COMPANION = 2;
+    private static final int PAGE_COUNT = 3;
     private static final int PAGE_LAST = PAGE_COUNT - 1;
-    private int page = PAGE_RECENT;
+    private int page = PAGE_APPS;
     /** Away from the console (closed) for this long with no touch -> leave the companion session. */
     private static final long COMPANION_IDLE_MS = 30 * 60 * 1000L;
     private boolean consoleAttached = false;
@@ -247,6 +240,9 @@ public class ShadePanel extends FrameLayout {
         }
     };
     private boolean expanded;          // true: show every app of the active category
+    /** True while the 所有应用 page shows the "最近安装" (newest installs) one-screen view. */
+    private boolean recentInstalled;
+
     private boolean appDragging;       // long-press drag of a tile in custom order is in progress
 
     // 口袋掌游-style sort radio menu (opens from the top-right button / gamepad Y)
@@ -292,7 +288,7 @@ public class ShadePanel extends FrameLayout {
     private final List<View> focusCells = new ArrayList<>();
     private int focusIndex = -1;
     private View dragTarget;
-    private TextView tvTime, tvDate, tvBattery;
+    private TextView tvTime;
     private BatteryView batteryIcon;
 
     // Native status-bar layout: app notification icons on the left, system status on the right.
@@ -435,14 +431,6 @@ public class ShadePanel extends FrameLayout {
         tvTime.getPaint().setFakeBoldText(true);
         tvTime.setIncludeFontPadding(false);
         timeBox.addView(tvTime);
-        tvDate = new TextView(wc);
-        tvDate.setTextColor(TEXT_SUB);
-        tvDate.setTextSize(11f);
-        tvDate.setIncludeFontPadding(false);
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        dlp.setMarginStart(Util.dp(wc, 7));
-        timeBox.addView(tvDate, dlp);
         topBar.addView(timeBox, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -482,17 +470,10 @@ public class ShadePanel extends FrameLayout {
         batteryBox.setOrientation(LinearLayout.HORIZONTAL);
         batteryBox.setGravity(Gravity.CENTER_VERTICAL);
         batteryIcon = new BatteryView(wc);
+        // The percentage is drawn inside the outline (iOS style), so the pill is wider than a
+        // bare icon and the separate text label is gone.
         batteryBox.addView(batteryIcon, new LinearLayout.LayoutParams(
-                Util.dp(wc, 23), Util.dp(wc, 12)));
-        tvBattery = new TextView(wc);
-        tvBattery.setTextColor(TEXT_MAIN);
-        tvBattery.setTextSize(12.5f);
-        tvBattery.getPaint().setFakeBoldText(true);
-        tvBattery.setIncludeFontPadding(false);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        blp.setMarginStart(Util.dp(wc, 5));
-        batteryBox.addView(tvBattery, blp);
+                Util.dp(wc, 42), Util.dp(wc, 17)));
         topBar.addView(batteryBox, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -555,12 +536,12 @@ public class ShadePanel extends FrameLayout {
             pullHint.setVisibility(View.GONE);
         }
 
-        // Horizontal page stack: the recent apps page, app grid, screen panel and companion reader
-        // overlap here so a tab switch can slide the outgoing page out and the incoming page in.
+        // Horizontal page stack: the background apps page, app grid and companion reader
+        // overlap here so a tab switch can fade the outgoing page out and the incoming one in.
         pageStack = new FrameLayout(wc);
         pageStack.setClipChildren(true);
 
-        // Page 0: 最近应用 (recent apps). Built on demand in rebuildRecentApps().
+        // Page 0: 后台应用 (background apps). Built on demand in rebuildRecentApps().
         recentAppsView = buildRecentAppsPage();
         pageStack.addView(recentAppsView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -608,23 +589,6 @@ public class ShadePanel extends FrameLayout {
         pageStack.addView(companion, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // Page 2: "攻略助手" reader (created above; added after 分屏助手 so it is page index 2).
-        // Page 1: "分屏助手", screen modes / app routing / brightness / sound.
-        screen = new ScreenPanel(wc, app, new ScreenPanel.Listener() {
-            @Override public void onFocusDisplay(int displayId) {
-                if (listener != null) listener.onConsoleFocusDisplay(displayId);
-            }
-
-            @Override public void onRememberFocus(int displayId) {
-                if (listener != null) listener.onConsoleRememberFocus(displayId);
-            }
-
-            @Override public void onHideConsole(int focusDisplay) {
-                if (listener != null) listener.onHideConsoleRequested(focusDisplay);
-            }
-        });
-        pageStack.addView(screen, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         sheetBody.addView(pageStack, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -671,7 +635,6 @@ public class ShadePanel extends FrameLayout {
             lp.weight = statusEnabled ? 0f : 1f;
             timeBox.setLayoutParams(lp);
         }
-        if (!statusEnabled && tvDate != null) tvDate.setVisibility(View.VISIBLE);
     }
 
     private void scheduleFit() {
@@ -696,10 +659,6 @@ public class ShadePanel extends FrameLayout {
         if (!chipsCompact) {
             chipsCompact = true;
             applyStatus();              // rebuild chips in icon-only mode
-        }
-        if (contentWidth() > avail && tvDate != null && tvDate.getVisibility() == View.VISIBLE) {
-            tvDate.setVisibility(View.GONE);
-            scheduleFit();
         }
     }
 
@@ -732,11 +691,6 @@ public class ShadePanel extends FrameLayout {
             tvTime.setText(String.format(Locale.CHINA, "%02d:%02d",
                     c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE)));
         }
-        if (tvDate != null) {
-            String[] wd = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
-            tvDate.setText((c.get(Calendar.MONTH) + 1) + "月" + c.get(Calendar.DAY_OF_MONTH) + "日 "
-                    + wd[c.get(Calendar.DAY_OF_WEEK) - 1]);
-        }
     }
 
     private void applyBatteryIntent(Intent intent) {
@@ -747,15 +701,18 @@ public class ShadePanel extends FrameLayout {
                 || status == BatteryManager.BATTERY_STATUS_FULL;
         int pct = (scale > 0 && level >= 0) ? Math.round(level * 100f / scale) : 0;
         pct = Math.max(0, Math.min(100, pct));
-        if (tvBattery != null) tvBattery.setText(pct + "%");
         if (batteryIcon != null) batteryIcon.set(pct, charging);
     }
 
-    /** Small outlined battery with a proportional fill; turns green while charging, red when low. */
+    /**
+     * Outlined battery whose proportional fill doubles as the backdrop for the percentage number,
+     * iOS style: the digits sit inside the cell instead of next to it.
+     */
     private static class BatteryView extends View {
         private final Paint outline = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint tip = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
         private int pct = 0;
         private boolean charging = false;
@@ -763,6 +720,8 @@ public class ShadePanel extends FrameLayout {
         BatteryView(Context c) {
             super(c);
             outline.setStyle(Paint.Style.STROKE);
+            text.setTextAlign(Paint.Align.CENTER);
+            text.setFakeBoldText(true);
         }
 
         void set(int pct, boolean charging) {
@@ -777,24 +736,32 @@ public class ShadePanel extends FrameLayout {
             if (w <= 0 || h <= 0) return;
             float stroke = Math.max(2f, h * 0.09f);
             outline.setStrokeWidth(stroke);
-            int frameCol = charging ? 0xFF4ADE80 : 0xFF5E6873;
+            int frameCol = charging ? 0xFF34C759 : 0xFF5E6873;
             outline.setColor(frameCol);
-            float tipW = Math.max(2f, w * 0.10f);
+            float tipW = Math.max(2f, w * 0.07f);
             float bodyR = w - tipW;
-            float rad = h * 0.26f;
+            float rad = h * 0.28f;
             rect.set(stroke * 0.5f, stroke * 0.5f, bodyR - stroke * 0.5f, h - stroke * 0.5f);
             canvas.drawRoundRect(rect, rad, rad, outline);
             tip.setColor(frameCol);
             rect.set(bodyR + stroke * 0.5f, h * 0.30f, w, h * 0.70f);
             canvas.drawRoundRect(rect, h * 0.1f, h * 0.1f, tip);
-            float pad = stroke + Math.max(1f, h * 0.04f);
+
+            // Fill sits behind the digits; the palette stays light so the dark text keeps contrast
+            // at any level (a solid dark fill would swallow the number near 100%).
+            float pad = stroke + Math.max(1f, h * 0.06f);
             float maxW = bodyR - stroke - pad * 2f;
-            float fw = maxW * Math.max(0.05f, pct / 100f);
-            int fillCol = charging ? 0xFF4ADE80 : (pct <= 20 ? 0xFFF87171 : TEXT_MAIN);
+            float fw = maxW * Math.max(0.04f, pct / 100f);
+            int fillCol = charging ? 0xFFB7EBC4 : (pct <= 20 ? 0xFFFBD0D0 : 0xFFDCE3E8);
             fill.setColor(fillCol);
             rect.set(pad, pad, pad + fw, h - pad);
             float fr = Math.max(1f, rad - pad * 0.6f);
             canvas.drawRoundRect(rect, fr, fr, fill);
+
+            text.setTextSize(h * 0.64f);
+            text.setColor(pct <= 20 ? 0xFFB3261E : (charging ? 0xFF12703A : 0xFF2A3138));
+            float baseline = (h - (text.descent() + text.ascent())) * 0.5f;
+            canvas.drawText(String.valueOf(pct), (stroke + bodyR - stroke) * 0.5f, baseline, text);
         }
     }
 
@@ -1007,12 +974,6 @@ public class ShadePanel extends FrameLayout {
             } else {
                 showPage(PAGE_COMPANION);
             }
-        } else if (idx == PAGE_SCREEN) {
-            if (page == PAGE_SCREEN) {
-                if (screen != null) screen.refresh();
-            } else {
-                showPage(PAGE_SCREEN);
-            }
         } else if (idx == PAGE_RECENT) {
             showPage(PAGE_RECENT);
         } else {
@@ -1031,12 +992,26 @@ public class ShadePanel extends FrameLayout {
             companion.bindHeaderControls(ctxHost);
             return;
         }
-        if (page == PAGE_SCREEN || page == PAGE_RECENT) {
-            // 屏幕助手 / 最近应用 have no header controls of their own; leave the rest empty.
+        if (page == PAGE_RECENT) {
+            // 后台应用 has no header controls of its own; leave the rest empty.
             return;
         }
         ctxHost.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         final Prefs p = new Prefs(app);
+        // 最近安装: newest-installed apps in a single screen, last cell returns to 所有应用.
+        TextView recent = tabPill("最近安装", recentInstalled);
+        if (!recentInstalled) recent.setBackground(strokePill(0xFFFFFFFF, STROKE_IDLE, 15));
+        recent.setOnClickListener(v -> {
+            recentInstalled = !recentInstalled;
+            expanded = false;
+            focusIndex = 0;
+            buildAppsPage();
+            rebuildHeaderRight();
+        });
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, Util.dp(wc, 30));
+        rlp.setMarginEnd(Util.dp(wc, 6));
+        ctxHost.addView(recent, rlp);
         TextView cardSize = tabPill("卡片 ▾", false);
         cardSize.setBackground(strokePill(0xFFFFFFFF, STROKE_IDLE, 15));
         cardSize.setOnClickListener(v -> toggleSizeMenu());
@@ -1127,23 +1102,22 @@ public class ShadePanel extends FrameLayout {
                 });
             });
         } else if (target == PAGE_APPS) {
-            boolean wasExpanded = expanded;
+            boolean wasExpanded = expanded || recentInstalled;
             expanded = false;
+            recentInstalled = false;
             focusIndex = 0;
             // The app grid is kept alive between tabs; only the expanded view needs a rebuild to
             // fold back to the compact 3-row layout. Skipping the rebuild avoids re-loading icons
             // and re-creating the grid right as the slide animation starts (the old hitch).
             if (wasExpanded || appsPage.getChildCount() == 0) buildAppsPage();
             else updateFocus();
-        } else if (target == PAGE_SCREEN && screen != null) {
-            screen.onConsoleShown();
         }
         rebuildHeaderRightFade();
     }
 
     /**
-     * Positions all four pages for horizontal progress p (0 = 最近应用, 1 = 所有应用,
-     * 2 = 屏幕助手, 3 = 攻略助手). Values slightly outside 0..3 are allowed while finger-dragging
+     * Positions all three pages for horizontal progress p (0 = 后台应用, 1 = 所有应用,
+     * 2 = 攻略助手). Values slightly outside 0..2 are allowed while finger-dragging
      * past an edge (rubber band).
      */
     private void layoutPages(float p) {
@@ -1154,10 +1128,9 @@ public class ShadePanel extends FrameLayout {
         int active = Math.round(p);
         if (active < 0) active = 0;
         if (active > PAGE_LAST) active = PAGE_LAST;
-        boolean recentVis = (active == 0);
-        boolean appsVis = (active == 1);
-        boolean screenVis = (active == 2);
-        boolean compVis = (active == 3);
+        boolean recentVis = (active == PAGE_RECENT);
+        boolean appsVis = (active == PAGE_APPS);
+        boolean compVis = (active == PAGE_COMPANION);
         if (recentAppsView != null) {
             recentAppsView.setAlpha(1f);
             recentAppsView.setVisibility(recentVis ? View.VISIBLE : View.INVISIBLE);
@@ -1165,10 +1138,6 @@ public class ShadePanel extends FrameLayout {
         if (appScroll != null) {
             appScroll.setAlpha(1f);
             appScroll.setVisibility(appsVis ? View.VISIBLE : View.INVISIBLE);
-        }
-        if (screen != null) {
-            screen.setAlpha(1f);
-            screen.setVisibility(screenVis ? View.VISIBLE : View.INVISIBLE);
         }
         if (companion != null) {
             companion.setAlpha(1f);
@@ -1184,9 +1153,6 @@ public class ShadePanel extends FrameLayout {
         slideLayerOn = on;
         if (appScroll != null) {
             appScroll.setLayerType(on ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
-        }
-        if (screen != null) {
-            screen.setLayerType(on ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, null);
         }
     }
 
@@ -1249,10 +1215,9 @@ public class ShadePanel extends FrameLayout {
     /** Returns the view for the given page index, or null. */
     private View pageViewForPage(int idx) {
         switch (idx) {
-            case 0: return recentAppsView;
-            case 1: return appScroll;
-            case 2: return screen;
-            case 3: return companion;
+            case PAGE_RECENT: return recentAppsView;
+            case PAGE_APPS: return appScroll;
+            case PAGE_COMPANION: return companion;
             default: return null;
         }
     }
@@ -1404,11 +1369,6 @@ public class ShadePanel extends FrameLayout {
         return companion != null && companion.hasSession();
     }
 
-    /** Called when the console hotkey wakes a previously darkened lower screen. */
-    public void refreshScreenPanel() {
-        if (screen != null) screen.refresh();
-    }
-
     /**
      * Ends the companion session: closes the open document and returns to the 应用 tab.
      * Called after a long untouched idle with the console closed, on screen off.
@@ -1424,10 +1384,10 @@ public class ShadePanel extends FrameLayout {
             updateGestureExclusion();
         }
         cancelPageAnim();
-        page = PAGE_RECENT;
+        page = PAGE_APPS;
         if (companion != null) companion.resetSession();
         if (consoleAttached) {
-            settlePage(0f);
+            settlePage(1f);
             expanded = false;
             focusIndex = 0;
             rebuildMenu();
@@ -1791,6 +1751,7 @@ public class ShadePanel extends FrameLayout {
         p.setSortMode(mode);
         closeSortMenu();
         expanded = false;
+        recentInstalled = false;
         focusIndex = 0;
         rebuildMenu();
         buildAppsPage();
@@ -1889,7 +1850,7 @@ public class ShadePanel extends FrameLayout {
         return p.sortMode() + "|" + p.customOrder() + "|" + p.appStatsKey();
     }
 
-    /** Builds the 最近应用 page: embeds the same task list style as RecentsPanel. */
+    /** Builds the 后台应用 page: embeds the same task list style as RecentsPanel. */
     private View buildRecentAppsPage() {
         LinearLayout page = new LinearLayout(wc);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -1928,7 +1889,7 @@ public class ShadePanel extends FrameLayout {
             int pad = Util.dp(wc, 20);
             empty.setPadding(pad, Util.dp(wc, 32), pad, Util.dp(wc, 32));
             if (shizukuDown) {
-                empty.setText("⚠ 需要 Shizuku 授权才能读取最近应用\n\n请打开 Shizuku App 启动服务并授权，然后回到这里下拉刷新。");
+                empty.setText("⚠ 需要 Shizuku 授权才能读取后台应用\n\n请打开 Shizuku App 启动服务并授权，然后回到这里下拉刷新。");
                 GradientDrawable bg = new GradientDrawable();
                 bg.setColor(0xFFFFF4E5);
                 bg.setCornerRadius(Util.dp(wc, 14));
@@ -1940,7 +1901,7 @@ public class ShadePanel extends FrameLayout {
                 elp.setMarginEnd(Util.dp(wc, 8));
                 page.addView(empty, elp);
             } else {
-                empty.setText("没有可切换的应用\n\n打开几个应用后再回到这里查看最近任务");
+                empty.setText("没有可切换的应用\n\n打开几个应用后再回到这里查看后台应用");
             }
             return;
         }
@@ -2082,8 +2043,9 @@ public class ShadePanel extends FrameLayout {
             cachedCatalog = AppCatalog.load(app, p);
             cachedCatalogKey = key;
         }
-        List<AppCatalog.Item> items = cachedCatalog;
         PackageManager pm = app.getPackageManager();
+        List<AppCatalog.Item> items = recentInstalled
+                ? sortByInstallTime(pm, cachedCatalog) : cachedCatalog;
         if (items.isEmpty()) {
             focusIndex = -1;
             TextView hint = new TextView(wc);
@@ -2102,30 +2064,41 @@ public class ShadePanel extends FrameLayout {
         gridLayoutKey = gridLayoutKey(p);
         int cellGap = gm.gap, cellW = gm.cellW, cellH = gm.cellH, cols = gm.cols;
         int cellCapacity = gm.count;
-        boolean showMore = p.shadeShowMore();
-        boolean needMore = showMore && items.size() > cellCapacity - 1;
-        int shown = (!showMore || expanded) ? items.size()
-                : Math.min(items.size(), cellCapacity - (needMore ? 1 : 0));
         List<View> cells = new ArrayList<>();
-        for (int i = 0; i < shown; i++) {
-            AppCatalog.Item it = items.get(i);
-            cells.add(buildAppCell(pm, it.component, it.label));
-        }
-        if (showMore && !expanded && needMore) {
-            int rest = items.size() - shown;
-            // The last cell of the collapsed page is always the "更多" entry.
-            cells.add(buildActionCell(cellW, "⋯", "更多 " + rest,
-                    v -> { expanded = true; buildAppsPage(); }));
-        }
-        if (showMore && expanded) {
-            cells.add(buildActionCell(cellW, "⌃", "收起",
-                    v -> { expanded = false; buildAppsPage(); }));
-            cells.add(buildActionCell(cellW, "☰", "设置",
-                    v -> { if (listener != null) listener.onOpenSettings(); }));
-        } else if (!showMore) {
-            // Without the "更多" entry every app is shown directly; keep a Settings tile at the end.
-            cells.add(buildActionCell(cellW, "☰", "设置",
-                    v -> { if (listener != null) listener.onOpenSettings(); }));
+        if (recentInstalled) {
+            // One screen only: the newest installs plus a trailing "返回" cell back to 所有应用.
+            int shown = Math.min(items.size(), Math.max(1, cellCapacity - 1));
+            for (int i = 0; i < shown; i++) {
+                AppCatalog.Item it = items.get(i);
+                cells.add(buildAppCell(pm, it.component, it.label));
+            }
+            cells.add(buildActionCell(cellW, "‹", "返回",
+                    v -> { recentInstalled = false; buildAppsPage(); rebuildHeaderRight(); }));
+        } else {
+            boolean showMore = p.shadeShowMore();
+            boolean needMore = showMore && items.size() > cellCapacity - 1;
+            int shown = (!showMore || expanded) ? items.size()
+                    : Math.min(items.size(), cellCapacity - (needMore ? 1 : 0));
+            for (int i = 0; i < shown; i++) {
+                AppCatalog.Item it = items.get(i);
+                cells.add(buildAppCell(pm, it.component, it.label));
+            }
+            if (showMore && !expanded && needMore) {
+                int rest = items.size() - shown;
+                // The last cell of the collapsed page is always the "更多" entry.
+                cells.add(buildActionCell(cellW, "⋯", "更多 " + rest,
+                        v -> { expanded = true; buildAppsPage(); }));
+            }
+            if (showMore && expanded) {
+                cells.add(buildActionCell(cellW, "⌃", "收起",
+                        v -> { expanded = false; buildAppsPage(); }));
+                cells.add(buildActionCell(cellW, "☰", "设置",
+                        v -> { if (listener != null) listener.onOpenSettings(); }));
+            } else if (!showMore) {
+                // Without the "更多" entry every app is shown directly; keep a Settings tile at the end.
+                cells.add(buildActionCell(cellW, "☰", "设置",
+                        v -> { if (listener != null) listener.onOpenSettings(); }));
+            }
         }
         focusCells.addAll(cells);
         if (focusIndex < 0) focusIndex = 0;
@@ -2235,8 +2208,27 @@ public class ShadePanel extends FrameLayout {
                 + "|" + p.shadeCardScale() + "|" + p.shadeShowMore();
     }
 
-    private View buildAppCell(PackageManager pm, final String comp, String label) {
-        AppCardView card = new AppCardView(wc);
+    /** Apps ordered by first-install time, newest first (the 最近安装 one-screen grid). */
+    private List<AppCatalog.Item> sortByInstallTime(PackageManager pm, List<AppCatalog.Item> src) {
+        List<AppCatalog.Item> out = new ArrayList<>(src);
+        final Map<String, Long> times = new HashMap<>();
+        for (AppCatalog.Item it : out) {
+            long t = 0L;
+            try {
+                t = pm.getPackageInfo(it.pkg(), 0).firstInstallTime;
+            } catch (Throwable ignored) { }
+            times.put(it.component, t);
+        }
+        out.sort((a, b) -> {
+            long ta = times.containsKey(a.component) ? times.get(a.component) : 0L;
+            long tb = times.containsKey(b.component) ? times.get(b.component) : 0L;
+            if (ta != tb) return Long.compare(tb, ta);
+            return a.label.compareTo(b.label);
+        });
+        return out;
+    }
+
+    private View buildAppCell(PackageManager pm, final String comp, String label) {        AppCardView card = new AppCardView(wc);
         String pkg = comp.contains("/") ? comp.substring(0, comp.indexOf('/')) : comp;
         IconCache ic = appIcons.get(comp);
         if (ic == null) {
@@ -2442,8 +2434,9 @@ public class ShadePanel extends FrameLayout {
         // layout again, while the selected tab and (on the companion tab) the open document are
         // kept until a long idle or device sleep ends the session. A full-screen document stays
         // full-screen across collapses as long as the document was not closed.
-        boolean wasExpanded = expanded;
+        boolean wasExpanded = expanded || recentInstalled;
         expanded = false;
+        recentInstalled = false;
         focusIndex = 0;
         setSlideLayer(false);
         horizActive = false;
@@ -2457,13 +2450,8 @@ public class ShadePanel extends FrameLayout {
             main.post(() -> {
                 if (consoleAttached && companion == cp && page == PAGE_COMPANION) cp.onConsoleShown();
             });
-        } else if (page == PAGE_SCREEN && screen != null) {
-            final ScreenPanel sp = screen;
-            main.post(() -> {
-                if (consoleAttached && screen == sp && page == PAGE_SCREEN) sp.onConsoleShown();
-            });
         } else if (page == PAGE_RECENT) {
-            // Refresh the recent-apps list each time the console is shown.
+            // Refresh the background-apps list each time the console is shown.
             Bg.post(() -> {
                 List<Shell.RootTask> tasks = Shell.getAppTasks();
                 main.post(() -> {
@@ -3469,8 +3457,6 @@ private int clamp100(int v) {
                         && ((ScrollView) recentAppsView).getScrollY() <= 0;
             case PAGE_APPS:
                 return appScroll != null && appScroll.getScrollY() <= 0;
-            case PAGE_SCREEN:
-                return screen != null && screen.getScrollY() <= 0;
             case PAGE_COMPANION:
                 return companion == null || companion.isContentAtTop();
             default:
@@ -3531,8 +3517,10 @@ private int clamp100(int v) {
                         && !appDragging && pageAnimator == null && !swipeTrack;
                 int topZone = Util.dp(wc, 118);
                 boolean fromTopChrome = swipeDownY <= topZone;
-                boolean contentAtTop = !fullscreen && pageContentAtTop();
-                quickTrack = clean && (fromTopChrome || contentAtTop);
+                // 攻略助手 never opens the quick controls: a downward drag there belongs to the
+                // document (page scroll / WebView), so the pull-down gesture is left untouched.
+                boolean contentAtTop = !fullscreen && page != PAGE_COMPANION && pageContentAtTop();
+                quickTrack = clean && page != PAGE_COMPANION && (fromTopChrome || contentAtTop);
                 return false;
 
             case MotionEvent.ACTION_MOVE:

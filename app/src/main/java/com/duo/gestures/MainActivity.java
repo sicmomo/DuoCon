@@ -666,7 +666,7 @@ public class MainActivity extends Activity {
             case Prefs.ACT_UPPER_EDGE:
                 return "上屏边缘默认动作（上屏返回）";
             case Prefs.ACT_RECENTS:
-                return "最近任务（下屏）";
+                return "后台应用（下屏）";
             case Prefs.ACT_FOCUS:
                 return "切换屏幕焦点（上屏 ⇄ 下屏）";
             case Prefs.ACT_TOGGLE:

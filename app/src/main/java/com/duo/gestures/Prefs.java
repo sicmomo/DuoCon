@@ -28,7 +28,7 @@ public final class Prefs {
     public static final String ACT_LAUNCH = "launch";
 
     public static final String[] ACTION_VALUES = {ACT_HOME, ACT_BACK, ACT_UPPER_EDGE, ACT_RECENTS, ACT_FOCUS, ACT_TOGGLE, ACT_LAUNCH, ACT_NONE};
-    public static final String[] ACTION_LABELS = {"回桌面", "返回", "上屏边缘默认动作", "最近任务", "切换屏幕焦点", "切换到另一块屏", "启动指定应用", "原生动作"};
+    public static final String[] ACTION_LABELS = {"回桌面", "返回", "上屏边缘默认动作", "后台应用", "切换屏幕焦点", "切换到另一块屏", "启动指定应用", "原生动作"};
 
     // Edge / corner gesture zones on the lower display.
     public static final int ZONE_LEFT = 0;

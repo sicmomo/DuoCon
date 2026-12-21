@@ -1053,21 +1053,6 @@ public class GestureService extends AccessibilityService {
                     else closeHtmlInputBar(true);
                 }
 
-                @Override public void onConsoleFocusDisplay(final int displayId) {
-                    // Keep the remembered focus in sync so closing the console does not move
-                    // input focus back to the display it had before the console opened.
-                    shadeFocusDisplay = displayId;
-                    Bg.post(() -> {
-                        if (Shell.focusDisplay(displayId)) {
-                            main.post(() -> showFocusEffect(displayId));
-                        }
-                    });
-                }
-
-                @Override public void onConsoleRememberFocus(int displayId) {
-                    shadeFocusDisplay = displayId;
-                }
-
                 @Override public void onHideConsoleRequested(int focusDisplay) {
                     // hideShade() restores the remembered focus; point it at the screen that now
                     // owns the moved app so controller input follows the app.
@@ -1678,7 +1663,6 @@ public class GestureService extends AccessibilityService {
                         } else {
                             shadePanel.applyReveal(1f, shadeWidth() / 2f);
                             enableShadeTouch();
-                            shadePanel.refreshScreenPanel();
                         }
                     }
                 });

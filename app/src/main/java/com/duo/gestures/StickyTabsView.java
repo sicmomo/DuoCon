@@ -11,12 +11,12 @@ import android.view.View;
 import android.view.ViewConfiguration;
 
 /**
- * The console's four peer tabs ("最近应用" | "所有应用" | "屏幕助手" | "攻略助手") drawn by hand
+ * The console's three peer tabs ("后台应用" | "所有应用" | "攻略助手") drawn by hand
  * so the teal selection pill can behave like a sticky drop: it travels between the tabs with the
  * page position and, while in transit, stretches into a thin-waisted bridge that visually glues
  * the tabs together before pinching off over the destination tab.
  *
- * The indicator position is driven from outside through {@link #setProgress(float)} (0..3) so a
+ * The indicator position is driven from outside through {@link #setProgress(float)} (0..2) so a
  * finger drag on the pages and a tab-switch animation both keep the pill glued to the content.
  */
 public class StickyTabsView extends View {
@@ -30,19 +30,19 @@ public class StickyTabsView extends View {
     private static final int SURFACE_IDLE = 0xFFEDF0F2;
     private static final int ACCENT = 0xFF2AA79B;
 
-    private final String[] labels = {"最近应用", "所有应用", "屏幕助手", "攻略助手"};
+    private final String[] labels = {"后台应用", "所有应用", "攻略助手"};
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path indPath = new Path();
     private final RectF arcRect = new RectF();
     private final RectF indRect = new RectF();
-    private final RectF[] tabRects = {new RectF(), new RectF(), new RectF(), new RectF()};
-    private final float[] tabWidths = new float[4];
+    private final RectF[] tabRects = {new RectF(), new RectF(), new RectF()};
+    private final float[] tabWidths = new float[3];
     private final float padH, gap, stretchPx, textSizePx;
     private final int heightPx;
     private final int touchSlop;
 
-    /** 0 = 最近应用, 1 = 所有应用, 2 = 屏幕助手, 3 = 攻略助手; values in between = mid transition. */
+    /** 0 = 后台应用, 1 = 所有应用, 2 = 攻略助手; values in between = mid transition. */
     private float progress = 0f;
     private OnTabClick clickListener;
     private int downTab = -1;
