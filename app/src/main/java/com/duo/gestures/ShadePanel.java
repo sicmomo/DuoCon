@@ -501,7 +501,7 @@ public class ShadePanel extends FrameLayout {
         LinearLayout batteryBox = new LinearLayout(wc);
         batteryBox.setOrientation(LinearLayout.HORIZONTAL);
         batteryBox.setGravity(Gravity.CENTER_VERTICAL);
-        batteryIcon = new BatteryView(wc);
+        batteryIcon = new BatteryView(wc, dark);
         // The percentage is drawn inside the outline (iOS style), so the pill is wider than a
         // bare icon and the separate text label is gone.
         batteryBox.addView(batteryIcon, new LinearLayout.LayoutParams(
@@ -746,11 +746,13 @@ public class ShadePanel extends FrameLayout {
         private final Paint tip = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
+        private final boolean dark;
         private int pct = 0;
         private boolean charging = false;
 
-        BatteryView(Context c) {
+        BatteryView(Context c, boolean dark) {
             super(c);
+            this.dark = dark;
             outline.setStyle(Paint.Style.STROKE);
             text.setTextAlign(Paint.Align.CENTER);
             text.setFakeBoldText(true);
@@ -766,12 +768,20 @@ public class ShadePanel extends FrameLayout {
             float w = getWidth();
             float h = getHeight();
             if (w <= 0 || h <= 0) return;
-            // Normal = white cell with a neutral grey outline (a pure white outline would vanish
-            // on the light sheet); <=20% turns red, charging turns green.
+            // The cell keeps a full-width base so the digits never sit on a bare background, and
+            // the level is shown as a same-hue bar. Colours follow the theme: on dark sheets the
+            // number is light, on light sheets it is dark.
             final boolean low = pct <= 20;
-            final int accent = low ? 0xFFE5484D : (charging ? 0xFF0E9F52 : 0xFF8A939B);
-            final int fillCol = low ? 0x3DE5484D : (charging ? 0x4D0E9F52 : 0xFFFFFFFF);
-            final int textCol = low ? 0xFFB3261E : (charging ? 0xFF0B6B2E : 0xFF2A3138);
+            final int accent = low ? 0xFFE5484D : (charging ? 0xFF1FB765 : (dark ? 0xFF7C858D : 0xFF8A939B));
+            final int baseCol = dark ? 0xFF2A3036 : 0xFFEDF0F2;
+            // Bar opacity differs per theme so the digits keep a strong contrast in both:
+            // dark sheets get saturated bars with white digits, light sheets get pale bars
+            // with dark digits.
+            final int barCol = low ? (dark ? 0xCCE5484D : 0x33E5484D)
+                    : (charging ? (dark ? 0xCC1FB765 : 0x551FB765)
+                    : (dark ? 0x3DFFFFFF : 0xFFFFFFFF));
+            final int textCol = dark ? 0xFFFFFFFF
+                    : (low ? 0xFFB3261E : (charging ? 0xFF0B6B2E : 0xFF2A3138));
 
             float stroke = Math.max(2f, h * 0.10f);
             outline.setStrokeWidth(stroke);
@@ -785,15 +795,21 @@ public class ShadePanel extends FrameLayout {
             rect.set(bodyR + stroke * 0.5f, h * 0.30f, w, h * 0.70f);
             canvas.drawRoundRect(rect, h * 0.1f, h * 0.1f, tip);
 
-            // Translucent same-hue fill behind the digits: the cell reads as green / red at a
-            // glance while the number keeps enough contrast at every level.
+            // Full-width base first, then the proportional level bar on top of it.
             float pad = stroke + Math.max(1f, h * 0.06f);
-            float maxW = bodyR - stroke - pad * 2f;
-            float fw = maxW * Math.max(0.04f, pct / 100f);
-            fill.setColor(fillCol);
-            rect.set(pad, pad, pad + fw, h - pad);
+            float innerR = bodyR - pad;
+            float maxW = Math.max(1f, innerR - pad);
             float fr = Math.max(1f, rad - pad * 0.6f);
+            fill.setColor(baseCol);
+            rect.set(pad, pad, innerR, h - pad);
             canvas.drawRoundRect(rect, fr, fr, fill);
+
+            float fw = maxW * Math.max(0f, pct / 100f);
+            if (fw > 0.6f) {
+                fill.setColor(barCol);
+                rect.set(pad, pad, pad + fw, h - pad);
+                canvas.drawRoundRect(rect, fr, fr, fill);
+            }
 
             text.setTextSize(h * 0.64f);
             text.setColor(textCol);
@@ -1031,7 +1047,15 @@ public class ShadePanel extends FrameLayout {
             return;
         }
         if (page == PAGE_RECENT) {
-            // 后台应用 has no header controls of its own; leave the rest empty.
+            // 后台应用: single "全部关闭" action aligned with the tab row, like 所有应用's chips.
+            ctxHost.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            TextView closeAll = tabPill("全部关闭", false);
+            closeAll.setTextColor(0xFFC0453B);
+            closeAll.setBackground(strokePill(dark ? 0x2EC0453B : 0xFFFDF2F1,
+                    dark ? 0x66F0C7C3 : 0xFFF0C7C3, 15));
+            closeAll.setOnClickListener(v -> closeAllRecentTasks());
+            ctxHost.addView(closeAll, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, Util.dp(wc, 30)));
             return;
         }
         ctxHost.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
@@ -1926,21 +1950,21 @@ public class ShadePanel extends FrameLayout {
             empty.setLineSpacing(0f, 1.25f);
             int pad = Util.dp(wc, 20);
             empty.setPadding(pad, Util.dp(wc, 32), pad, Util.dp(wc, 32));
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            elp.setMarginStart(Util.dp(wc, 8));
+            elp.setMarginEnd(Util.dp(wc, 8));
             if (shizukuDown) {
                 empty.setText("⚠ 需要 Shizuku 授权才能读取后台应用\n\n请打开 Shizuku App 启动服务并授权，然后回到这里下拉刷新。");
                 GradientDrawable bg = new GradientDrawable();
-                bg.setColor(0xFFFFF4E5);
+                bg.setColor(dark ? 0xFF33270F : 0xFFFFF4E5);
                 bg.setCornerRadius(Util.dp(wc, 14));
-                bg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFE7B676);
+                bg.setStroke(Math.max(1, Util.dp(wc, 1)), dark ? 0xFF6B5324 : 0xFFE7B676);
                 empty.setBackground(bg);
-                LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                elp.setMarginStart(Util.dp(wc, 8));
-                elp.setMarginEnd(Util.dp(wc, 8));
-                page.addView(empty, elp);
             } else {
-                empty.setText("没有可切换的应用\n\n打开几个应用后再回到这里查看后台应用");
+                empty.setText("没有后台应用\n\n打开几个应用后再回到这里查看");
             }
+            page.addView(empty, elp);
             return;
         }
         boolean showMove = new Prefs(app).recentsMoveEnabled();
@@ -1952,6 +1976,21 @@ public class ShadePanel extends FrameLayout {
             View row = buildRecentTaskRow(t, pm, showMove);
             page.addView(row);
         }
+    }
+
+    /** Removes every background task, then refreshes the list (empty result shows the hint). */
+    private void closeAllRecentTasks() {
+        Bg.post(() -> {
+            List<Shell.RootTask> tasks = Shell.getAppTasks();
+            if (tasks != null) {
+                for (Shell.RootTask t : tasks) {
+                    if (t != null) Shell.removeTask(t);
+                }
+            }
+            try { Thread.sleep(320); } catch (InterruptedException ignored) { }
+            List<Shell.RootTask> after = Shell.getAppTasks();
+            main.post(() -> rebuildRecentList(after));
+        });
     }
 
     /** One recent-task row: real app icon + name + display info + move chip + close chip. */

@@ -1567,19 +1567,22 @@ public class GestureService extends AccessibilityService {
         recentsWm = null;
     }
 
-    /** Close one task from the recents panel; the panel stays open and refreshes its list. */
+    /** Close one task from the recents panel; the panel stays open unless it was the last one. */
     void closeRecent(final Shell.RootTask t) {
         if (t == null) return;
         Bg.post(() -> {
             Shell.removeTask(t);
+            // Give the shell command a moment so the refresh below already reflects the removal.
+            try { Thread.sleep(280); } catch (InterruptedException ignored) { }
             refreshRecents();
         });
     }
 
-    /** Close every app task listed in recents; the panel stays open and refreshes its list. */
+    /** Close every app task listed in recents; an empty list closes the panel too. */
     void closeAllRecents() {
         Bg.post(() -> {
             for (Shell.RootTask t : Shell.getAppTasks()) Shell.removeTask(t);
+            try { Thread.sleep(320); } catch (InterruptedException ignored) { }
             refreshRecents();
         });
     }
@@ -1588,6 +1591,11 @@ public class GestureService extends AccessibilityService {
     private void refreshRecents() {
         final List<Shell.RootTask> tasks = Shell.getAppTasks();
         Bg.main(() -> {
+            if (tasks == null || tasks.isEmpty()) {
+                // Nothing left to show: dismiss the panel instead of leaving an empty sheet.
+                hideRecents();
+                return;
+            }
             if (recentsPanel != null) recentsPanel.setTasks(tasks);
         });
     }
