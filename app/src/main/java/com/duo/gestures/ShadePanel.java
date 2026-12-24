@@ -108,7 +108,7 @@ public class ShadePanel extends FrameLayout {
     /** The floating white card that holds the category row and the app grid. */
     private static final int[] SHEET_COLORS = {0xFFFEFEFE, 0xFFF5F7F8};
     /** Hairline border around the floating card. */
-    private static final int SHEET_BORDER = 0xFFE2E6EA;
+    private static final int SHEET_BORDER_LIGHT = 0xFFE2E6EA;
     /** Corner radius of the floating card, dp. */
     private static final float CARD_RADIUS_DP = 16f;
     /** Card side padding dp + outer margin dp + inner padding dp of the floating card. */
@@ -117,16 +117,22 @@ public class ShadePanel extends FrameLayout {
     private static final int INNER_PAD_X_DP = 10;
     /** Total horizontal inset from the screen edge to the grid area, dp. */
     private static final int GRID_INSET_DP = CARD_PAD_X_DP + CARD_MARGIN_X_DP + INNER_PAD_X_DP;
-    /** Primary / secondary text on the light sheet. */
-    private static final int TEXT_MAIN = 0xFF2A3138;
-    private static final int TEXT_SUB = 0xFF6E7882;
+    /** Primary / secondary text on the sheet. */
+    private static final int TEXT_MAIN_LIGHT = 0xFF2A3138;
+    private static final int TEXT_SUB_LIGHT = 0xFF6E7882;
     /** Idle capsule / chip surface. */
-    private static final int SURFACE_IDLE = 0xFFEDF0F2;
-    private static final int STROKE_IDLE = 0xFFD9DDE1;
+    private static final int SURFACE_IDLE_LIGHT = 0xFFEDF0F2;
+    private static final int STROKE_IDLE_LIGHT = 0xFFD9DDE1;
     /** Teal accent (the desktop marks the focused tile with teal corner brackets). */
     private static final int ACCENT = 0xFF2AA79B;
-    private static final int ACCENT_DEEP = 0xFF12857B;
     private static final int ACCENT_SOFT = 0x3322A699;
+
+    // ---- resolved palette: filled in the constructor from Prefs.consoleDark() ----
+    private final boolean dark;
+    private int[] pageColors;
+    private int[] sheetColors;
+    private int TEXT_MAIN, TEXT_SUB, SURFACE_IDLE, STROKE_IDLE, SHEET_BORDER, ACCENT_DEEP;
+    private int CARD_BG, ROW_BG, SUBTLE_BG;
     /** Fixed vertical chrome in dp: card top padding, status row, category row, launch bar, page padding. */
     private static final int CHROME_DP = 6 + 38 + 2 + 32 + 2 + 6 + 6 + 12;
     /** Vertical gap between grid rows, dp. */
@@ -146,7 +152,7 @@ public class ShadePanel extends FrameLayout {
     private FrameLayout pageStack;
     private StickyTabsView tabs;
     private LinearLayout ctxHost;
-    private float pageProgress = 0f;           // 0 = 后台应用, 1 = 所有应用, 2 = 攻略助手
+    private float pageProgress = 0f;           // 0 = 后台应用, 1 = 所有应用, 2 = 文档浏览
     private ValueAnimator pageAnimator;
     private VelocityTracker vt;
     private int cardPadXPx;
@@ -155,7 +161,7 @@ public class ShadePanel extends FrameLayout {
     private boolean fullscreen = false;
     private TextView fsHint;
     private static final long FS_HINT_MS = 2800;
-    /** In-console document reader ("攻略助手"), a peer tab of the app grid. */
+    /** In-console document reader ("文档浏览"), a peer tab of the app grid. */
     private CompanionPanel companion;
 
     // Second pull-down quick controls: brightness (双屏 / 上屏 / 下屏), volume + mute,
@@ -213,7 +219,7 @@ public class ShadePanel extends FrameLayout {
         }
     };
 
-    // Three peer tabs in the header row: 0 = 后台应用, 1 = 所有应用, 2 = 攻略助手.
+    // Three peer tabs in the header row: 0 = 后台应用, 1 = 所有应用, 2 = 文档浏览.
     private static final int PAGE_RECENT = 0;
     private static final int PAGE_APPS = 1;
     private static final int PAGE_COMPANION = 2;
@@ -342,6 +348,32 @@ public class ShadePanel extends FrameLayout {
         this.app = app;
         this.listener = l;
         this.fallbackH = wc.getResources().getDisplayMetrics().heightPixels;
+        this.dark = new Prefs(app).consoleDark();
+        if (dark) {
+            pageColors = new int[]{0xFF121517, 0xFF0E1113};
+            sheetColors = new int[]{0xFF1E2226, 0xFF1A1E22};
+            SHEET_BORDER = 0xFF2E3439;
+            TEXT_MAIN = 0xFFE8EBEE;
+            TEXT_SUB = 0xFF9AA3AB;
+            SURFACE_IDLE = 0xFF262B30;
+            STROKE_IDLE = 0xFF333A40;
+            ACCENT_DEEP = 0xFF4FD1C5;
+            CARD_BG = 0xFF1E2226;
+            ROW_BG = 0xFF262B30;
+            SUBTLE_BG = 0xFF2C3238;
+        } else {
+            pageColors = PAGE_COLORS;
+            sheetColors = SHEET_COLORS;
+            SHEET_BORDER = SHEET_BORDER_LIGHT;
+            TEXT_MAIN = TEXT_MAIN_LIGHT;
+            TEXT_SUB = TEXT_SUB_LIGHT;
+            SURFACE_IDLE = SURFACE_IDLE_LIGHT;
+            STROKE_IDLE = STROKE_IDLE_LIGHT;
+            ACCENT_DEEP = 0xFF12857B;
+            CARD_BG = 0xFFFFFFFF;
+            ROW_BG = 0xFFF7F8F9;
+            SUBTLE_BG = 0xFFF2F4F6;
+        }
         this.quickBrightTask = () -> {
             final int both = quickPendingBrightBoth;
             final int up = quickPendingBrightUp;
@@ -384,7 +416,7 @@ public class ShadePanel extends FrameLayout {
         card = new LinearLayout(wc);
         card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable cardBg = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM, PAGE_COLORS);
+                GradientDrawable.Orientation.TOP_BOTTOM, pageColors);
         card.setBackground(cardBg);
         card.setClickable(true);
         card.setPadding(cardPadX, Util.dp(wc, 6), cardPadX, 0);
@@ -487,7 +519,7 @@ public class ShadePanel extends FrameLayout {
         sheetBody = new LinearLayout(wc);
         sheetBody.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bodyBg = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM, SHEET_COLORS);
+                GradientDrawable.Orientation.TOP_BOTTOM, sheetColors);
         int innerPadX = Util.dp(wc, INNER_PAD_X_DP);
         bodyBg.setCornerRadius(sheetRadiusPx);
         bodyBg.setStroke(Math.max(1, Util.dp(wc, 1)), SHEET_BORDER);
@@ -734,32 +766,37 @@ public class ShadePanel extends FrameLayout {
             float w = getWidth();
             float h = getHeight();
             if (w <= 0 || h <= 0) return;
-            float stroke = Math.max(2f, h * 0.09f);
+            // Normal = white cell with a neutral grey outline (a pure white outline would vanish
+            // on the light sheet); <=20% turns red, charging turns green.
+            final boolean low = pct <= 20;
+            final int accent = low ? 0xFFE5484D : (charging ? 0xFF0E9F52 : 0xFF8A939B);
+            final int fillCol = low ? 0x3DE5484D : (charging ? 0x4D0E9F52 : 0xFFFFFFFF);
+            final int textCol = low ? 0xFFB3261E : (charging ? 0xFF0B6B2E : 0xFF2A3138);
+
+            float stroke = Math.max(2f, h * 0.10f);
             outline.setStrokeWidth(stroke);
-            int frameCol = charging ? 0xFF34C759 : 0xFF5E6873;
-            outline.setColor(frameCol);
+            outline.setColor(accent);
             float tipW = Math.max(2f, w * 0.07f);
             float bodyR = w - tipW;
             float rad = h * 0.28f;
             rect.set(stroke * 0.5f, stroke * 0.5f, bodyR - stroke * 0.5f, h - stroke * 0.5f);
             canvas.drawRoundRect(rect, rad, rad, outline);
-            tip.setColor(frameCol);
+            tip.setColor(accent);
             rect.set(bodyR + stroke * 0.5f, h * 0.30f, w, h * 0.70f);
             canvas.drawRoundRect(rect, h * 0.1f, h * 0.1f, tip);
 
-            // Fill sits behind the digits; the palette stays light so the dark text keeps contrast
-            // at any level (a solid dark fill would swallow the number near 100%).
+            // Translucent same-hue fill behind the digits: the cell reads as green / red at a
+            // glance while the number keeps enough contrast at every level.
             float pad = stroke + Math.max(1f, h * 0.06f);
             float maxW = bodyR - stroke - pad * 2f;
             float fw = maxW * Math.max(0.04f, pct / 100f);
-            int fillCol = charging ? 0xFFB7EBC4 : (pct <= 20 ? 0xFFFBD0D0 : 0xFFDCE3E8);
             fill.setColor(fillCol);
             rect.set(pad, pad, pad + fw, h - pad);
             float fr = Math.max(1f, rad - pad * 0.6f);
             canvas.drawRoundRect(rect, fr, fr, fill);
 
             text.setTextSize(h * 0.64f);
-            text.setColor(pct <= 20 ? 0xFFB3261E : (charging ? 0xFF12703A : 0xFF2A3138));
+            text.setColor(textCol);
             float baseline = (h - (text.descent() + text.ascent())) * 0.5f;
             canvas.drawText(String.valueOf(pct), (stroke + bodyR - stroke) * 0.5f, baseline, text);
         }
@@ -941,6 +978,7 @@ public class ShadePanel extends FrameLayout {
         if (menuRow == null) return;
         if (tabs == null) {
             tabs = new StickyTabsView(wc);
+            tabs.setDark(dark);
             tabs.setOnTabClickListener(this::onTabClicked);
             menuRow.addView(tabs, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT, Util.dp(wc, 30)));
@@ -966,7 +1004,7 @@ public class ShadePanel extends FrameLayout {
         rebuildHeaderRight();
     }
 
-    /** Tap on a header tab: switch page, or on the already-active 攻略助手 tab go to its home. */
+    /** Tap on a header tab: switch page, or on the already-active 文档浏览 tab go to its home. */
     private void onTabClicked(int idx) {
         if (idx == PAGE_COMPANION) {
             if (page == PAGE_COMPANION) {
@@ -1000,7 +1038,7 @@ public class ShadePanel extends FrameLayout {
         final Prefs p = new Prefs(app);
         // 最近安装: newest-installed apps in a single screen, last cell returns to 所有应用.
         TextView recent = tabPill("最近安装", recentInstalled);
-        if (!recentInstalled) recent.setBackground(strokePill(0xFFFFFFFF, STROKE_IDLE, 15));
+        if (!recentInstalled) recent.setBackground(strokePill(CARD_BG, STROKE_IDLE, 15));
         recent.setOnClickListener(v -> {
             recentInstalled = !recentInstalled;
             expanded = false;
@@ -1013,14 +1051,14 @@ public class ShadePanel extends FrameLayout {
         rlp.setMarginEnd(Util.dp(wc, 6));
         ctxHost.addView(recent, rlp);
         TextView cardSize = tabPill("卡片 ▾", false);
-        cardSize.setBackground(strokePill(0xFFFFFFFF, STROKE_IDLE, 15));
+        cardSize.setBackground(strokePill(CARD_BG, STROKE_IDLE, 15));
         cardSize.setOnClickListener(v -> toggleSizeMenu());
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, Util.dp(wc, 30));
         clp.setMarginEnd(Util.dp(wc, 6));
         ctxHost.addView(cardSize, clp);
         TextView sort = tabPill("排序：" + AppCatalog.sortShort(p.sortMode()) + " ▾", false);
-        sort.setBackground(strokePill(0xFFFFFFFF, STROKE_IDLE, 15));
+        sort.setBackground(strokePill(CARD_BG, STROKE_IDLE, 15));
         sort.setOnClickListener(v -> toggleSortMenu());
         ctxHost.addView(sort, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, Util.dp(wc, 30)));
@@ -1117,7 +1155,7 @@ public class ShadePanel extends FrameLayout {
 
     /**
      * Positions all three pages for horizontal progress p (0 = 后台应用, 1 = 所有应用,
-     * 2 = 攻略助手). Values slightly outside 0..2 are allowed while finger-dragging
+     * 2 = 文档浏览). Values slightly outside 0..2 are allowed while finger-dragging
      * past an edge (rubber band).
      */
     private void layoutPages(float p) {
@@ -1278,10 +1316,10 @@ public class ShadePanel extends FrameLayout {
             GradientDrawable bg;
             if (fs) {
                 bg = new GradientDrawable();
-                bg.setColor(0xFFFFFFFF);
+                bg.setColor(sheetColors[0]);
                 bg.setCornerRadius(0f);
             } else {
-                bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, SHEET_COLORS);
+                bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, sheetColors);
                 bg.setCornerRadius(sheetRadiusPx);
                 bg.setStroke(Math.max(1, Util.dp(wc, 1)), SHEET_BORDER);
             }
@@ -1414,9 +1452,9 @@ public class ShadePanel extends FrameLayout {
         LinearLayout box = new LinearLayout(wc);
         box.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFFFFFFFF);
+        bg.setColor(CARD_BG);
         bg.setCornerRadius(Util.dp(wc, 14));
-        bg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFD3D8DD);
+        bg.setStroke(Math.max(1, Util.dp(wc, 1)), SHEET_BORDER);
         box.setBackground(bg);
         int pad = Util.dp(wc, 9);
         box.setPadding(pad, pad, pad, pad);
@@ -1512,9 +1550,9 @@ public class ShadePanel extends FrameLayout {
         LinearLayout box = new LinearLayout(wc);
         box.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFFFFFFFF);
+        bg.setColor(CARD_BG);
         bg.setCornerRadius(Util.dp(wc, 14));
-        bg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFD3D8DD);
+        bg.setStroke(Math.max(1, Util.dp(wc, 1)), SHEET_BORDER);
         box.setBackground(bg);
         int pad = Util.dp(wc, 12);
         box.setPadding(pad, pad, pad, pad);
@@ -1600,7 +1638,7 @@ public class ShadePanel extends FrameLayout {
         moreRow.setOrientation(LinearLayout.HORIZONTAL);
         moreRow.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable moreBg = new GradientDrawable();
-        moreBg.setColor(0xFFF3F5F7);
+        moreBg.setColor(SUBTLE_BG);
         moreBg.setCornerRadius(Util.dp(wc, 10));
         moreRow.setBackground(moreBg);
         moreRow.setPadding(Util.dp(wc, 10), Util.dp(wc, 7), Util.dp(wc, 8), Util.dp(wc, 7));
@@ -1705,8 +1743,8 @@ public class ShadePanel extends FrameLayout {
             boolean on = Math.abs(scale - presetScales[i]) < 0.025f;
             GradientDrawable bg = new GradientDrawable();
             bg.setCornerRadius(Util.dp(wc, 11));
-            bg.setColor(on ? ACCENT_SOFT : 0xFFF2F4F6);
-            bg.setStroke(Math.max(1, Util.dp(wc, 1)), on ? 0x662AA79B : 0xFFE2E6EA);
+            bg.setColor(on ? ACCENT_SOFT : SUBTLE_BG);
+            bg.setStroke(Math.max(1, Util.dp(wc, 1)), on ? 0x662AA79B : STROKE_IDLE);
             chip.setBackground(new RippleDrawable(ColorStateList.valueOf(0x1A000000), bg, null));
             chip.setTextColor(on ? ACCENT_DEEP : TEXT_MAIN);
             chip.getPaint().setFakeBoldText(on);
@@ -1791,9 +1829,9 @@ public class ShadePanel extends FrameLayout {
         LinearLayout box = new LinearLayout(wc);
         box.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFFFFFFFF);
+        bg.setColor(CARD_BG);
         bg.setCornerRadius(Util.dp(wc, 18));
-        bg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFD3D8DD);
+        bg.setStroke(Math.max(1, Util.dp(wc, 1)), SHEET_BORDER);
         box.setBackground(bg);
         int pad = Util.dp(wc, 14);
         box.setPadding(pad, pad, pad, pad);
@@ -1814,8 +1852,8 @@ public class ShadePanel extends FrameLayout {
             row.setIncludeFontPadding(false);
             GradientDrawable rbg = new GradientDrawable();
             rbg.setCornerRadius(Util.dp(wc, 15));
-            rbg.setColor(selected ? ACCENT_SOFT : 0xFFF2F4F6);
-            rbg.setStroke(Math.max(1, Util.dp(wc, 1)), selected ? 0x662AA79B : 0xFFE2E6EA);
+            rbg.setColor(selected ? ACCENT_SOFT : SUBTLE_BG);
+            rbg.setStroke(Math.max(1, Util.dp(wc, 1)), selected ? 0x662AA79B : STROKE_IDLE);
             row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22000000), rbg, null));
             row.setClickable(true);
             row.setOnClickListener(v -> {
@@ -1926,7 +1964,7 @@ public class ShadePanel extends FrameLayout {
         row.setPadding(ph, pv, ph, pv);
 
         GradientDrawable rowBg = new GradientDrawable();
-        rowBg.setColor(0xFFF4F6F8);
+        rowBg.setColor(ROW_BG);
         rowBg.setCornerRadius(Util.dp(wc, 14));
         row.setBackground(rowBg);
 
@@ -2579,9 +2617,9 @@ public class ShadePanel extends FrameLayout {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFFFFFFFF);
+        bg.setColor(CARD_BG);
         bg.setCornerRadius(Util.dp(wc, 20));
-        bg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFE4E8EC);
+        bg.setStroke(Math.max(1, Util.dp(wc, 1)), SHEET_BORDER);
         card.setBackground(bg);
         card.setElevation(Util.dp(wc, 3));
         int p = Util.dp(wc, 14);
@@ -2592,8 +2630,8 @@ public class ShadePanel extends FrameLayout {
     private GradientDrawable quickPillBg(boolean soft) {
         GradientDrawable g = new GradientDrawable();
         g.setCornerRadius(Util.dp(wc, 14));
-        g.setColor(soft ? ACCENT_SOFT : 0xFFFFFFFF);
-        if (!soft) g.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFE0E5E9);
+        g.setColor(soft ? ACCENT_SOFT : CARD_BG);
+        if (!soft) g.setStroke(Math.max(1, Util.dp(wc, 1)), SHEET_BORDER);
         return g;
     }
 
@@ -2620,7 +2658,7 @@ private int clamp100(int v) {
     private void buildQuickPanel() {
         quickRoot = new FrameLayout(wc);
         quickRoot.setBackground(new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM, PAGE_COLORS));
+                GradientDrawable.Orientation.TOP_BOTTOM, pageColors));
         quickRoot.setClickable(true);
         quickRoot.setVisibility(View.GONE);
 
@@ -2792,9 +2830,9 @@ private int clamp100(int v) {
         outCard.setOrientation(LinearLayout.HORIZONTAL);
         outCard.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable outBg = new GradientDrawable();
-        outBg.setColor(0xFFFFFFFF);
+        outBg.setColor(CARD_BG);
         outBg.setCornerRadius(Util.dp(wc, 18));
-        outBg.setStroke(Math.max(1, Util.dp(wc, 1)), 0xFFE4E8EC);
+        outBg.setStroke(Math.max(1, Util.dp(wc, 1)), SHEET_BORDER);
         outCard.setBackground(outBg);
         outCard.setElevation(Util.dp(wc, 3));
         outCard.setPadding(Util.dp(wc, 14), Util.dp(wc, 8), Util.dp(wc, 10), Util.dp(wc, 8));
@@ -3515,12 +3553,16 @@ private int clamp100(int v) {
                 // content when it is already scrolled to the top) opens the quick controls.
                 boolean clean = sortMenu == null && sizeMenu == null && targetChooser == null
                         && !appDragging && pageAnimator == null && !swipeTrack;
-                int topZone = Util.dp(wc, 118);
+                // 文档浏览 only listens along its own header row (status bar + tab row / reader
+                // toolbar); anything below that is the document body and must stay inert.
+                int topZone = Util.dp(wc, page == PAGE_COMPANION ? 96 : 118);
                 boolean fromTopChrome = swipeDownY <= topZone;
-                // 攻略助手 never opens the quick controls: a downward drag there belongs to the
-                // document (page scroll / WebView), so the pull-down gesture is left untouched.
-                boolean contentAtTop = !fullscreen && page != PAGE_COMPANION && pageContentAtTop();
-                quickTrack = clean && page != PAGE_COMPANION && (fromTopChrome || contentAtTop);
+                // Pull-down opens the quick controls from the header area on every page. The
+                // document page only answers inside that header band: a drag that starts in the
+                // document body belongs to the document (or does nothing) and must not open them.
+                boolean contentAtTop = !fullscreen && pageContentAtTop();
+                quickTrack = clean && (fromTopChrome
+                        || (page != PAGE_COMPANION && contentAtTop));
                 return false;
 
             case MotionEvent.ACTION_MOVE:

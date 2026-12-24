@@ -11,7 +11,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 
 /**
- * The console's three peer tabs ("后台应用" | "所有应用" | "攻略助手") drawn by hand
+ * The console's three peer tabs ("后台应用" | "所有应用" | "文档浏览") drawn by hand
  * so the teal selection pill can behave like a sticky drop: it travels between the tabs with the
  * page position and, while in transit, stretches into a thin-waisted bridge that visually glues
  * the tabs together before pinching off over the destination tab.
@@ -29,8 +29,14 @@ public class StickyTabsView extends View {
     private static final int TEXT_LIGHT = 0xFFFFFFFF;
     private static final int SURFACE_IDLE = 0xFFEDF0F2;
     private static final int ACCENT = 0xFF2AA79B;
+    private static final int TEXT_DARK_DARK = 0xFFE8EBEE;
+    private static final int SURFACE_IDLE_DARK = 0xFF262B30;
 
-    private final String[] labels = {"后台应用", "所有应用", "攻略助手"};
+    /** Idle pill / label colours, swapped when the console runs the dark palette. */
+    private int textIdle = TEXT_DARK;
+    private int surfaceIdle = SURFACE_IDLE;
+
+    private final String[] labels = {"后台应用", "所有应用", "文档浏览"};
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path indPath = new Path();
@@ -42,7 +48,7 @@ public class StickyTabsView extends View {
     private final int heightPx;
     private final int touchSlop;
 
-    /** 0 = 后台应用, 1 = 所有应用, 2 = 攻略助手; values in between = mid transition. */
+    /** 0 = 后台应用, 1 = 所有应用, 2 = 文档浏览; values in between = mid transition. */
     private float progress = 0f;
     private OnTabClick clickListener;
     private int downTab = -1;
@@ -65,6 +71,13 @@ public class StickyTabsView extends View {
 
     public void setOnTabClickListener(OnTabClick l) {
         clickListener = l;
+    }
+
+    /** Console palette: dark idle pills with light labels. */
+    public void setDark(boolean dark) {
+        textIdle = dark ? TEXT_DARK_DARK : TEXT_DARK;
+        surfaceIdle = dark ? SURFACE_IDLE_DARK : SURFACE_IDLE;
+        invalidate();
     }
 
     /** Indicator position 0..2 (values outside are clamped). */
@@ -125,7 +138,7 @@ public class StickyTabsView extends View {
         final float r = h * 0.5f;
 
         // Inactive base pills.
-        pillPaint.setColor(SURFACE_IDLE);
+        pillPaint.setColor(surfaceIdle);
         for (int i = 0; i < tabRects.length; i++) {
             canvas.drawRoundRect(tabRects[i], r, r, pillPaint);
         }
@@ -161,7 +174,7 @@ public class StickyTabsView extends View {
             float overlap = Math.max(0f, Math.min(right, tr.right) - Math.max(left, tr.left));
             float frac = tr.width() > 0 ? overlap / tr.width() : 0f;
             float light = Math.max(0f, Math.min(1f, (frac - 0.34f) / 0.42f));
-            textPaint.setColor(blend(TEXT_DARK, TEXT_LIGHT, light));
+            textPaint.setColor(blend(textIdle, TEXT_LIGHT, light));
             textPaint.setFakeBoldText(light > 0.5f);
             float tw = textPaint.measureText(labels[i]);
             float baseline = cy - (textPaint.descent() + textPaint.ascent()) * 0.5f;

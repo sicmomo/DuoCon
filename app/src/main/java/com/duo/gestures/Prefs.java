@@ -75,6 +75,7 @@ public final class Prefs {
     private static final String K_VIBRATE_STRENGTH = "vibrate_strength";
     private static final String K_PANEL_STATUS = "panel_status_enabled";
     private static final String K_SORT = "shade_sort_mode";
+    private static final String K_THEME = "console_theme";
     private static final String K_ORDER = "shade_custom_order";
     private static final String K_STATS = "shade_app_stats";
     private static final String K_DUAL = "dual_screen_apps";
@@ -125,11 +126,38 @@ public final class Prefs {
     };
 
     private final SharedPreferences sp;
+    private final Context ctx;
 
     public Prefs(Context c) {
-        sp = c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
+        ctx = c.getApplicationContext();
+        sp = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE);
         // Category tabs were dropped (the panel is one flat list); drop the stale key as well.
         if (sp.contains("shade_category")) sp.edit().remove("shade_category").apply();
+    }
+
+    /** Console theme: 0 = light, 1 = dark, 2 = follow the system dark mode. */
+    public static final int THEME_LIGHT = 0;
+    public static final int THEME_DARK = 1;
+    public static final int THEME_SYSTEM = 2;
+
+    public int consoleTheme() {
+        return Math.max(0, Math.min(THEME_SYSTEM, sp.getInt(K_THEME, THEME_LIGHT)));
+    }
+
+    public void setConsoleTheme(int mode) {
+        sp.edit().putInt(K_THEME, Math.max(0, Math.min(THEME_SYSTEM, mode))).apply();
+    }
+
+    /** True when the console should paint its dark palette right now. */
+    public boolean consoleDark() {
+        int mode = consoleTheme();
+        if (mode == THEME_DARK) return true;
+        if (mode == THEME_SYSTEM) {
+            int ui = ctx.getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+            return ui == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        }
+        return false;
     }
 
     public boolean masterEnabled() { return sp.getBoolean(K_MASTER, true); }

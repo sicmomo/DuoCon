@@ -69,11 +69,12 @@ public class CompanionPanel extends FrameLayout {
         void onHtmlInputFocus(boolean focused, String value, String hint, int topPx);
     }
 
-    private static final int TEXT_MAIN = 0xFF2A3138;
-    private static final int TEXT_SUB = 0xFF6E7882;
-    private static final int STROKE_IDLE = 0xFFD9DDE1;
+    private static final int TEXT_MAIN_LIGHT = 0xFF2A3138;
+    private static final int TEXT_SUB_LIGHT = 0xFF6E7882;
+    private static final int STROKE_IDLE_LIGHT = 0xFFD9DDE1;
     private static final int ACCENT = 0xFF2AA79B;
     private static final int ACCENT_DEEP = 0xFF12857B;
+    private int TEXT_MAIN, TEXT_SUB, STROKE_IDLE, CARD_BG, ROW_BG, SUBTLE_BG;
 
     private static final int MODE_HOME = 0;
     private static final int MODE_BROWSER = 1;
@@ -137,6 +138,21 @@ public class CompanionPanel extends FrameLayout {
         this.wc = wc;
         this.app = app;
         this.listener = l;
+        if (new Prefs(app).consoleDark()) {
+            TEXT_MAIN = 0xFFE8EBEE;
+            TEXT_SUB = 0xFF9AA3AB;
+            STROKE_IDLE = 0xFF333A40;
+            CARD_BG = 0xFF1E2226;
+            ROW_BG = 0xFF262B30;
+            SUBTLE_BG = 0xFF2C3238;
+        } else {
+            TEXT_MAIN = TEXT_MAIN_LIGHT;
+            TEXT_SUB = TEXT_SUB_LIGHT;
+            STROKE_IDLE = STROKE_IDLE_LIGHT;
+            CARD_BG = 0xFFFFFFFF;
+            ROW_BG = 0xFFF4F6F8;
+            SUBTLE_BG = 0xFFF2F4F6;
+        }
         setClickable(true);
 
         root = new LinearLayout(wc);
@@ -340,7 +356,7 @@ public class CompanionPanel extends FrameLayout {
         tv.setIncludeFontPadding(false);
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(Util.dp(wc, 17));
-        bg.setColor(accent ? ACCENT : 0xFFFFFFFF);
+        bg.setColor(accent ? ACCENT : CARD_BG);
         bg.setStroke(Math.max(1, Util.dp(wc, 1)), accent ? 0xFF7FD3C7 : STROKE_IDLE);
         tv.setBackground(bg);
         int px = Util.dp(wc, 11);
@@ -609,7 +625,7 @@ public class CompanionPanel extends FrameLayout {
         box.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(Util.dp(wc, 12));
-        bg.setColor(0xFFF4F6F8);
+        bg.setColor(ROW_BG);
         bg.setStroke(Math.max(1, Util.dp(wc, 1)), STROKE_IDLE);
         box.setBackground(bg);
         int pad = Util.dp(wc, 14);
@@ -681,7 +697,7 @@ public class CompanionPanel extends FrameLayout {
         row.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable rbg = new GradientDrawable();
         rbg.setCornerRadius(Util.dp(wc, 12));
-        rbg.setColor(0xFFF4F6F8);
+        rbg.setColor(ROW_BG);
         row.setBackground(rbg);
         row.setClickable(true);
         row.setPadding(Util.dp(wc, 10), Util.dp(wc, 8), Util.dp(wc, 4), Util.dp(wc, 8));
@@ -784,7 +800,7 @@ public class CompanionPanel extends FrameLayout {
         row.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable rbg = new GradientDrawable();
         rbg.setCornerRadius(Util.dp(wc, 10));
-        rbg.setColor(0xFFF4F6F8);
+        rbg.setColor(ROW_BG);
         row.setBackground(rbg);
         row.setClickable(true);
         row.setPadding(Util.dp(wc, 10), Util.dp(wc, 9), Util.dp(wc, 10), Util.dp(wc, 9));
@@ -1247,7 +1263,7 @@ public class CompanionPanel extends FrameLayout {
             y += ph + pageGap;
             ImageView iv = new ImageView(wc);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            iv.setBackgroundColor(0xFFF2F4F6);
+            iv.setBackgroundColor(SUBTLE_BG);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, ph);
             if (i > 0) ilp.topMargin = pageGap;

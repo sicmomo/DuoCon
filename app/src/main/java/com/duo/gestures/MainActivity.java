@@ -45,7 +45,8 @@ public class MainActivity extends Activity {
     private View dotA11y, dotShizuku;
     private TextView tvA11yStatus, tvShizukuStatus, tvPadStatus, tvUpperRes, tvLowerRes;
     private TextView tvHeightValue, tvHoldValue, tvBackValue, tvDoubleValue, tvPickedApp, tvShadeApps, tvEdgeSummary, tvVibrateValue, tvNotifyAccess, tvConsoleKeys;
-    private Button btnA11y, btnShizuku, btnSwipeAction, btnHoldAction, btnPickApp, btnShadeApps, btnEdgeSettings, btnNotifyAccess, btnConsoleKeys;
+    private Button btnA11y, btnShizuku, btnSwipeAction, btnHoldAction, btnPickApp, btnShadeApps, btnEdgeSettings, btnNotifyAccess, btnConsoleKeys, btnConsoleTheme;
+    private TextView tvConsoleTheme;
     private Switch swMaster, swLower, swPill, swBack, swRecentsMove, swShade, swTopPill, swDoubleTap, swVibrate, swPanelStatus;
     private SeekBar sbHeight, sbHoldDelay, sbBackMs, sbDoubleTapMs, sbVibrate;
 
@@ -142,11 +143,37 @@ public class MainActivity extends Activity {
         swDoubleTap = findViewById(R.id.swDoubleTap);
         swVibrate = findViewById(R.id.swVibrate);
         swPanelStatus = findViewById(R.id.swPanelStatus);
+        btnConsoleTheme = findViewById(R.id.btnConsoleTheme);
+        tvConsoleTheme = findViewById(R.id.tvConsoleTheme);
         sbHeight = findViewById(R.id.sbHeight);
         sbHoldDelay = findViewById(R.id.sbHoldDelay);
         sbBackMs = findViewById(R.id.sbBackMs);
         sbDoubleTapMs = findViewById(R.id.sbDoubleTapMs);
         sbVibrate = findViewById(R.id.sbVibrate);
+    }
+
+    private static String consoleThemeLabel(int mode) {
+        if (mode == Prefs.THEME_DARK) return "深色";
+        if (mode == Prefs.THEME_SYSTEM) return "跟随系统";
+        return "浅色";
+    }
+
+    /** 浅色 / 深色 / 跟随系统 for the pull-down console. */
+    private void pickConsoleTheme() {
+        final int[] modes = {Prefs.THEME_LIGHT, Prefs.THEME_DARK, Prefs.THEME_SYSTEM};
+        final String[] labels = {"浅色", "深色", "跟随系统"};
+        int checked = 0;
+        for (int i = 0; i < modes.length; i++) if (modes[i] == prefs.consoleTheme()) checked = i;
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("控制台主题")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    prefs.setConsoleTheme(modes[which]);
+                    if (tvConsoleTheme != null) tvConsoleTheme.setText(labels[which]);
+                    if (GestureService.instance != null) GestureService.instance.resetConsoleTheme();
+                    d.dismiss();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void wireListeners() {
@@ -187,6 +214,7 @@ public class MainActivity extends Activity {
         btnHoldAction.setOnClickListener(v -> pickAction(false));
         btnPickApp.setOnClickListener(v -> pickTargetApp());
         btnShadeApps.setOnClickListener(v -> showShortcutCustomizeDialog());
+        btnConsoleTheme.setOnClickListener(v -> pickConsoleTheme());
         btnConsoleKeys.setOnClickListener(v -> showConsoleKeysDialog());
         btnEdgeSettings.setOnClickListener(v -> showEdgeGestureDialog());
                 btnNotifyAccess.setOnClickListener(v -> openNotificationAccess());
@@ -254,6 +282,7 @@ public class MainActivity extends Activity {
         swDoubleTap.setChecked(prefs.backDoubleTapEnabled());
         swVibrate.setChecked(prefs.vibrateEnabled());
         swPanelStatus.setChecked(prefs.panelStatusEnabled());
+        if (tvConsoleTheme != null) tvConsoleTheme.setText(consoleThemeLabel(prefs.consoleTheme()));
         sbHeight.setProgress(prefs.gestureHeightDp() - 20);
         sbHoldDelay.setProgress(prefs.holdDelayMs() - 250);
         sbBackMs.setProgress(prefs.backLongMs() - 350);

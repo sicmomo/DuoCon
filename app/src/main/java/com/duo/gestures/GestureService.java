@@ -93,6 +93,18 @@ public class GestureService extends AccessibilityService {
     private ShadePanel shadePanel;
     private WindowManager.LayoutParams shadeLp;
     /** Detached panel kept for instant re-attach so the follow-finger drag never waits for layout. */
+    /**
+     * Console theme changed in settings: the palette is resolved when the panel is built, so drop
+     * the cached panel and let the next pull-down re-create it with the new colours.
+     */
+    public void resetConsoleTheme() {
+        Bg.main(() -> {
+            if (shadePanel != null) hideShade();
+            cachedShade = null;
+            cachedShadeKey = "";
+        });
+    }
+
     private ShadePanel cachedShade;
     private String cachedShadeKey = "";
     private boolean shadeDragActive;

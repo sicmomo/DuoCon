@@ -31,16 +31,20 @@ import java.util.List;
 public class RecentsPanel extends FrameLayout {
 
     // Palette matched to the pull-down console: grey page, floating white card, teal accent.
-    private static final int TEXT_MAIN = 0xFF2A3138;
-    private static final int TEXT_SUB = 0xFF6E7882;
-    private static final int SURFACE_IDLE = 0xFFEDF0F2;
-    private static final int SURFACE_ROW = 0xFFF4F6F8;
-    private static final int SHEET_BORDER = 0xFFE2E6EA;
+    private static final int TEXT_MAIN_LIGHT = 0xFF2A3138;
+    private static final int TEXT_SUB_LIGHT = 0xFF6E7882;
+    private static final int SURFACE_IDLE_LIGHT = 0xFFEDF0F2;
+    private static final int SURFACE_ROW_LIGHT = 0xFFF4F6F8;
+    private int TEXT_MAIN, TEXT_SUB, SURFACE_IDLE, SURFACE_ROW;
+    private int[] sheetColors;
+    private static final int SHEET_BORDER_LIGHT = 0xFFE2E6EA;
+    private int SHEET_BORDER;
     private static final int ACCENT = 0xFF2AA79B;
     private static final int ACCENT_DEEP = 0xFF12857B;
     private static final int ACCENT_SOFT = 0x3322A699;
     private static final int SOFT_RED = 0xFFC0453B;
     private static final int[] SHEET_COLORS = {0xFFFEFEFE, 0xFFF5F7F8};
+    private static final int[] SHEET_COLORS_DARK = {0xFF1E2226, 0xFF1A1E22};
 
     public interface Listener {
         /** Bring the app to the foreground on its current display. */
@@ -82,6 +86,23 @@ public class RecentsPanel extends FrameLayout {
         screenH = getResources().getDisplayMetrics().heightPixels;
         cardW = Math.min((int) (screenW * 0.68f), Util.dp(wc, 560));
 
+        boolean dark = new Prefs(app).consoleDark();
+        if (dark) {
+            TEXT_MAIN = 0xFFE8EBEE;
+            TEXT_SUB = 0xFF9AA3AB;
+            SURFACE_IDLE = 0xFF262B30;
+            SURFACE_ROW = 0xFF20252A;
+            SHEET_BORDER = 0xFF2E3439;
+            sheetColors = SHEET_COLORS_DARK;
+        } else {
+            TEXT_MAIN = TEXT_MAIN_LIGHT;
+            TEXT_SUB = TEXT_SUB_LIGHT;
+            SURFACE_IDLE = SURFACE_IDLE_LIGHT;
+            SURFACE_ROW = SURFACE_ROW_LIGHT;
+            SHEET_BORDER = SHEET_BORDER_LIGHT;
+            sheetColors = SHEET_COLORS;
+        }
+
         // Dim layer behind the card; tapping it closes the panel.
         scrim = new View(wc);
         scrim.setBackgroundColor(0x66000000);
@@ -91,7 +112,7 @@ public class RecentsPanel extends FrameLayout {
         card = new LinearLayout(wc);
         card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable cardBg = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM, SHEET_COLORS);
+                GradientDrawable.Orientation.TOP_BOTTOM, sheetColors);
         float cardRadius = Util.dp(wc, 20);
         cardBg.setCornerRadius(cardRadius);
         cardBg.setStroke(Math.max(1, Util.dp(wc, 1)), SHEET_BORDER);

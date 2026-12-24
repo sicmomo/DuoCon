@@ -757,7 +757,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="顶部下滑打开，底部上滑收起。卡片默认铺满当前屏，可自适应该屏分辨率与「卡片大小」；点图标直接打开（默认上屏，记住上次所选屏幕），长按可选上屏 / 下屏；左右滑动切换「应用」与「攻略助手」，右上角可切换排序。" />
+                    android:text="顶部下滑打开，底部上滑收起。卡片默认铺满当前屏，可自适应该屏分辨率与「卡片大小」；点图标直接打开（默认上屏，记住上次所选屏幕），长按可选上屏 / 下屏；左右滑动切换「应用」与「文档浏览」，右上角可切换排序。" />
 
                 <Switch
                     android:id="@+id/swPanelStatus"
@@ -767,6 +767,45 @@
                     android:text="显示状态与通知图标"
                     android:textColor="@color/ink"
                     android:textSize="14sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="控制台主题"
+                            android:textColor="@color/ink"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:id="@+id/tvConsoleTheme"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="浅色"
+                            android:textColor="@color/ink2"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnConsoleTheme"
+                        style="@style/PickerButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="设置" />
+                </LinearLayout>
+
 
                 <LinearLayout
                     android:layout_width="match_parent"
